@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Microsegmentation Lab</title>
+  <link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+<header>
+  <strong>Microsegmentation Lab</strong>
+  <span>
+    <details id="admin-menu">
+      <summary>Admin fixes</summary>
+      <menu>
+        <h3>Desktop RDP fixes</h3>
+        <button id="fix-all-rdp" type="button">Fix RDP on running desktops</button>
+        <button id="install-xfce-all" type="button">
+          Install XFCE fallback on running desktops
+        </button>
+      </menu>
+    </details>
+    <details id="settings-menu">
+      <summary>Settings</summary>
+      <menu>
+        <h3>Switchboard account</h3>
+        <p>Username: <strong id="account-user">lab</strong></p>
+        <form id="password-form">
+          <label for="new-password">Set switchboard password</label>
+          <input id="new-password" name="password" type="password" minlength="12" required>
+          <button type="submit">Reset password</button>
+        </form>
+      </menu>
+    </details>
+  </span>
+</header>
+<main>
+  <section>
+    <h2>Virtual machines</h2>
+    <div id="feedback" class="muted">No recent action.</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th><th>Segment</th><th>Status</th><th>IP</th>
+          <th>RDP username</th><th>Import</th><th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="vms"><tr><td colspan="7">Loading...</td></tr></tbody>
+    </table>
+    <div id="rdp-command"></div>
+  </section>
+  <section>
+    <h2>Lab health</h2><div id="health">Loading...</div>
+  </section>
+  <section>
+    <h2>Microsegmentation</h2>
+    <div id="segments"></div>
+    <p class="muted">Policy authoring and guest-flow testing are the next implementation phase.</p>
+  </section>
+</main>
+<dialog id="vm-password-dialog">
+  <form id="vm-password-form" method="dialog">
+    <h2 id="vm-password-title">Set RDP password</h2>
+    <p>RDP username: <strong id="vm-password-user">desktop</strong></p>
+    <input id="vm-password-name" type="hidden">
+    <label for="vm-password">Password</label>
+    <input id="vm-password" type="password" minlength="8" required>
+    <button type="submit">Set password</button>
+    <button type="button" id="vm-password-cancel">Cancel</button>
+  </form>
+</dialog>
+<script src="/ui/app.js"></script>
+</body>
+</html>

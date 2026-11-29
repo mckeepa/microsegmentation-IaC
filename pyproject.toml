@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 lab = "lab.cli:app"
+labd = "lab.api:run_api"
 
 [dependency-groups]
 dev = [
