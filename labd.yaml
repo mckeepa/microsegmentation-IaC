@@ -1,0 +1,17 @@
+host: 127.0.0.1
+port: 8766
+username: lab
+password_file: state/secrets/web_password
+token: ""
+lab_yaml: lab.yaml
+state_dir: state
+kubernetes:
+  transport: ssh
+  kubeconfig: state/secrets/kubeconfig-lab2-20261114-k8s.yaml
+  context: ""
+  kubectl: kubectl
+outer_ssh:
+  host: ""
+  user: ""
+  key: ""
+  known_hosts: ""

@@ -74,7 +74,8 @@ blueprint folder, not a new script.
 | `lab vm apply/list/start/stop/delete/console/set-password` | 2 | lifecycle |
 | `lab ssh <vm> [-- cmd]` / `lab rdp <vm>` | 2 | access |
 | `lab policy apply/test` | 3 | segmentation + verification matrix |
-| `lab web` | 4 | switchboard |
+| `labd` | 4 | control-plane API |
+| `lab-ui` | 4 | browser switchboard |
 
 ## Key design decisions (to confirm in phase 1)
 

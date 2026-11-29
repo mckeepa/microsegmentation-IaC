@@ -12,6 +12,54 @@ Kubernetes/KubeVirt, and get an SSH or RDP session to any of them in one command
 Run these commands from the **repository root on the laptop**, not inside a
 guest VM. Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
+If `uv run lab ...` reports `Failed to spawn: lab`, the terminal is outside
+this repository (or `uv sync` has not been run there). Change to the repository
+root before running lab commands:
+
+```sh
+cd ~/repos/microsegmentation-IaC
+uv sync
+uv run lab --help
+uv run lab ssh ubuntu-desktop
+```
+
+Replace the repository path if you cloned it somewhere else. Do not run
+`uv run lab` from `~` or another unrelated directory.
+
+The lab has separate process surfaces:
+
+- `lab`: laptop host, bootstrap, outer-VM and Kubernetes lifecycle commands
+- `labd`: control plane for VM inventory, lifecycle and guest fixes
+- `lab-ui`: browser switchboard UI
+
+The bootstrap and existing host remains `lab provision`/`lab up`; it is not
+started automatically with `labd` or `lab-ui`.
+
+### Quick checklists
+
+**First setup**
+
+```sh
+uv sync
+uv run lab provision
+uv run lab status
+uv run lab vm apply
+uv run labd
+# Separate terminal
+uv run lab-ui
+```
+
+**Normal laptop restart**
+
+```sh
+uv run lab up --start-vm
+uv run lab status
+uv run lab vm list
+uv run labd
+# Separate terminal
+uv run lab-ui
+```
+
 ### 1. Start and check the lab
 
 ```sh
@@ -24,6 +72,68 @@ Check that `lab status` reports `OK` for the outer VM, K3s, the node,
 Cilium, KubeVirt and CDI. If it reports a failure, follow its `NEXT:` message
 before proceeding. This check does not verify every service inside every
 guest.
+
+### Initial setup after provisioning
+
+On a new laptop or a freshly rebuilt repository state, first create the outer
+VM and cluster:
+
+```sh
+uv sync
+uv run lab provision
+uv run lab status
+uv run lab vm apply
+uv run lab vm list
+```
+
+`lab provision` is idempotent; rerunning it does not reinstall or destroy an
+existing managed outer VM. `lab vm apply` reconciles every VM definition in
+`lab.yaml`; review `run:` values before applying because it resets desired VM
+run state.
+
+### Restart after laptop or outer-VM reboot
+
+Start the host/cluster recovery path first:
+
+```sh
+uv run lab up --start-vm
+uv run lab status
+uv run lab vm list
+```
+
+If a guest was running before shutdown, start it only when ready:
+
+```sh
+uv run lab vm start <vm-name>
+uv run lab vm list
+```
+
+Stopped guest VMs remain stopped. RDP tunnels and browser processes are not
+part of outer-VM recovery; stop and restart the UI/control-plane processes
+after a laptop reboot if they were not launched as services.
+
+For a quick recovery from all stopped outer/guest state:
+
+```sh
+cd ~/repos/microsegmentation-IaC
+uv sync
+uv run lab up --start-vm
+uv run lab status
+uv run lab vm list
+uv run labd
+# Separate terminal
+uv run lab-ui
+```
+
+Start only desired guests after recovery:
+
+```sh
+uv run lab vm start web-01
+uv run lab vm start db-01
+# Optional desktops:
+uv run lab vm start desk-01
+uv run lab vm start ubuntu-desktop
+```
 
 Image-building tools are optional and checked separately. To install or update
 `libguestfs-tools`, `qemu-utils` and `isc-dhcp-client` **inside the outer VM**:
@@ -60,19 +170,35 @@ command does not go through the `lab` audit logger.
 
 ### Switchboard
 
-The switchboard is an optional, authenticated web dashboard for the lab. It
-reuses the same health and VM operations as the CLI and is available only on
-the laptop's loopback interface.
+The switchboard is split into two loopback-only processes:
+
+- `labd`: control plane and lab operations on `127.0.0.1:8766`
+- `lab-ui`: static switchboard UI on `127.0.0.1:8765`
+
+The UI does not implement VM operations itself; it proxies `/api/*` requests
+to `labd`.
 
 1. Complete the lab startup in this section and confirm `uv run lab status`
    reports a reachable outer VM.
-2. From the **repository root on the laptop**, start the server:
+2. Start the control plane in one terminal:
 
 ```sh
-uv run lab web
+uv run labd
 ```
 
-3. Keep that terminal open while the switchboard is running. On startup, the
+If it reports a bind or config error, verify [labd.yaml](labd.yaml) and
+override it with `LABD_CONFIG=/absolute/path/to/labd.yaml`.
+
+3. In a second terminal, start the UI:
+
+```sh
+uv run lab-ui
+```
+
+Override UI deployment settings with
+`LAB_UI_CONFIG=/absolute/path/to/lab-ui.yaml`.
+
+4. Keep both terminals open while the switchboard is running. On startup, the
    command prints the dashboard URL and credentials. The username is `lab`;
    retrieve the password in another terminal with:
 
@@ -80,28 +206,74 @@ uv run lab web
 cat state/secrets/web_password
 ```
 
-4. Open `http://127.0.0.1:8765/login`, enter those credentials, and leave the
-   terminal running. Press `Ctrl+C` in the terminal to stop the switchboard.
+5. Open `http://127.0.0.1:8765/login`, enter those credentials, and leave both
+   terminals running. Press `Ctrl+C` in the UI terminal to stop the switchboard
+   and in the control-plane terminal to stop `labd`.
+
+To restart only the UI after a config or static-asset change:
+
+```sh
+uv run lab-ui
+```
+
+To restart only `labd` after changing Kubernetes, SSH or service settings:
+
+```sh
+uv run labd
+```
+
+Restart `labd` first, then `lab-ui`, because the UI proxies `/api/*` requests
+to `labd`. If the UI is running while `labd` restarts, the UI should show a
+temporary API connection error and recover on the next refresh.
 
 The password is generated once and stored with owner-only permissions in
 `state/secrets/web_password`. The browser session expires after 12 hours.
 Do not share the password or commit `state/`; it is intentionally gitignored.
 
+Deployment endpoints and credentials are configured separately:
+
+- UI settings: [lab-ui.yaml](lab-ui.yaml), or `LAB_UI_CONFIG`
+- Control-plane settings: [labd.yaml](labd.yaml), or `LABD_CONFIG`
+
+The UI config contains only its listener and `labd` connection. The labd config
+contains its listener, credentials, lab YAML, state directory, Kubernetes
+kubeconfig/context and outer-VM SSH settings. No deployment host, port or
+kubeconfig path is hardcoded in either application.
+
 The dashboard shows outer-VM and cluster health, VM status/IP/import state,
-and each configured segment. It can start, stop, and restart managed VMs,
-copy an SSH command, and open an RDP tunnel for an RDP-configured running
-desktop. RDP and SSH actions require the VM to be running and reachable.
+each configured segment, the blueprint, distro/OS and whether the VM is RDP-
+desktop-capable. It can start, stop, and restart managed VMs, copy an SSH
+command, and open an RDP tunnel for an RDP-configured running desktop. RDP
+and SSH actions require the VM to be running and reachable.
 Start/Stop controls are disabled when the VM is already running/stopped.
 After opening RDP, the dashboard shows and allows copying the FreeRDP command:
 
 ```sh
-xfreerdp3 /v:127.0.0.1:<port> /u:<desktop-user> /d: /cert:tofu /bpp:32
+xfreerdp3 /v:127.0.0.1:<port> /u:<desktop-user> /d: /cert:tofu /bpp:32 /size:1280x800
 ```
+
+In a VM's **Actions** menu, choose **Desktop size** to generate:
+
+- A fixed-size window with `/size:WIDTHxHEIGHT`
+- A resizable window with `/dynamic-resolution /smart-sizing`
+- Smart sizing with `/smart-sizing:WIDTHxHEIGHT`
+
+The default is 1280x800. The fixed and smart-sizing modes can be resized in
+the terminal command by changing the requested size.
 
 The switchboard Settings menu shows username `lab`. It can reset the
 switchboard password under the **Settings** menu so it does not
 consume space on the main dashboard. The reset requires at least 12 characters
 and signs the browser out so the new password can be used immediately.
+
+Desktop session selection is per VM. Open a running RDP VM's **Actions** menu
+and choose **Set desktop**. Available choices are:
+
+- **Distro default**: Rocky uses XFCE; Ubuntu desktop uses GNOME
+- **XFCE**: explicitly select XFCE
+- **GNOME**: available for Ubuntu desktop VMs
+
+Changing a desktop session does not replace the VM disk or change another VM.
 
 Each RDP-configured running VM also has a **Set RDP password** button. The
 dashboard shows the VM-specific RDP username (normally `desktop`) and sets
@@ -135,6 +307,15 @@ For development checks, run `make check`.
 ### Save work and shut down
 
 Run these commands from the laptop, in the repository root:
+
+Before stopping the outer VM or laptop, stop the switchboard processes with
+`Ctrl+C` in their terminals:
+
+- Stop `lab-ui` first.
+- Stop `labd`.
+- Close RDP sessions or stop RDP tunnels when they are no longer needed.
+
+Then:
 
 1. Save open files in each guest and finish database transactions or other
    application work. Stopping a VM is not a backup or snapshot.
@@ -405,3 +586,5 @@ only to the laptop's loopback interface and must be reopened after a restart.
 See [STATUS.md](STATUS.md) for the latest implementation checkpoint and resume
 steps, [requirements/00-vision.md](requirements/00-vision.md) for scope and
 [design/00-proposed-structure.md](design/00-proposed-structure.md) for the plan.
+The first UI/control-plane deployment split is documented in
+[design/10-ui-control-plane-separation.md](design/10-ui-control-plane-separation.md).

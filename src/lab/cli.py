@@ -177,7 +177,7 @@ def rdp(
 @app.command()
 def web() -> None:
     """Run the local switchboard web UI (FR-5)."""
-    from lab.webui import run_web
+    from lab_ui.app import run_web
 
     raise typer.Exit(run_web())
 

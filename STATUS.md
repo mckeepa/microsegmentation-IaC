@@ -48,11 +48,12 @@
 
 ## Switchboard requirement — 2026-11-25
 
-- **Implemented core (FR-5.1–5.3):** `lab web` starts an authenticated,
+- **Implemented core (FR-5.1–5.6):** `lab-ui` starts an authenticated,
   loopback-only switchboard using the existing VM and cluster Python modules.
-  It shows lab health, VM inventory, import state, SSH commands, RDP tunnels,
-  and start/stop/restart actions. Segment cards provide the microsegmentation
-  dashboard scaffold; policy authoring remains pending.
+  It shows lab health, VM blueprint/distro/desktop metadata, inventory, import
+  state, SSH commands, RDP tunnels, fixed/resizable/smart RDP command modes,
+  per-VM desktop selection and start/stop/restart actions. Segment cards provide
+  the microsegmentation dashboard scaffold; policy authoring remains pending.
 - **Pending (FR-5.4):** Show each VM's image import phase and percentage during
   provisioning, plus progress for other long-running tasks where available.
   Show the state when a percentage is unavailable, and distinguish image
@@ -77,6 +78,13 @@ uv run lab up --start-vm   # starts the outer VM, waits for SSH + pod recovery, 
 uv run lab vm list         # inspect guest states
 ```
 
+In separate terminals, start the split applications:
+
+```sh
+uv run labd
+uv run lab-ui
+```
+
 VMs explicitly stopped before shutdown remain stopped; start each desired
 guest with `uv run lab vm start <name>`. See the README's shutdown procedure.
 
@@ -88,18 +96,16 @@ If anything fails, `lab status` ends with a `NEXT:` hint.
 | --- | --- |
 | 0 — requirements/design | Done ([requirements/](requirements/), [design/](design/)) |
 | 1 — foundation | **Done and verified**: `lab provision` (outer VM + K3s v1.36.5+k3s1 + Cilium 1.20.4 + KubeVirt v1.9.1 + CDI v1.66.1), `lab status`, `lab up` (verified with a real outer-VM restart) |
-| 2 — VM lifecycle | **Core done and verified**: blueprints (`ubuntu-server`, `rocky-server`), `lab vm apply/list/start/stop/restart/delete`, `lab ssh <vm>` (jump via outer VM). Verified: `lab ssh web-01 -- hostname` → `web-01`; `lab ssh db-01` → Rocky 10.2. **Remaining**: desktop/RDP end-to-end verification, `lab vm console`, image registry and version selection |
+| 2 — VM lifecycle | **Core done and verified**: blueprints (`ubuntu-server`, `rocky-server`, `rocky-desktop`, `ubuntu-desktop`), `lab vm apply/list/start/stop/restart/delete`, `lab ssh <vm>`, per-VM desktop session selection and RDP account/password actions. Verified: `lab ssh web-01` and `lab ssh db-01`; desktop blueprints and RDP image access exist. **Remaining**: `lab vm console`, image registry and immutable version selection |
 | 3 — microsegmentation | Not started. First task: the phase gate — prove Cilium enforces NetworkPolicy on guest traffic (FR-4.2) |
-| 4 — switchboard web UI | **Core implemented**: authenticated loopback-only `lab web`, VM health/inventory, start/stop/restart, RDP and SSH actions, and a segment dashboard scaffold; image-import percentages and live policy controls remain pending |
+| 4 — switchboard web UI | **Separate deployable packages implemented**: `src/labd` is the API process and `src/lab_ui` is the static UI process, each with its own config file (`labd.yaml` and `lab-ui.yaml`). VM health/inventory, lifecycle, RDP/SSH and repair actions are exposed through the API; image-import percentages and live policy controls remain pending |
 
 ## Live state at shutdown
 
-- Outer VM `lab2-20261114-k8s` (8 vCPU / 32 GiB / 150 GiB), last IP
-  192.168.122.57 (DHCP — rediscovered automatically, never assume it).
-- Guests (from [lab.yaml](lab.yaml)): `web-01` (ubuntu-server, seg web) and
-  `db-01` (rocky-server, seg db), both reached Running/Ready; root-image
-  imports Succeeded 100%. `desk-01` is commented out in lab.yaml until the
-  rocky-desktop blueprint exists.
+- Outer VM `lab2-20261114-k8s` (8 vCPU / 32 GiB / 150 GiB) is shut off.
+- All guests are stopped: `web-01`, `db-01`, `desk-01` and `ubuntu-desktop`.
+- Guest and outer-VM state is recovered with `lab up --start-vm`; DHCP IPs
+  are rediscovered, never hardcoded.
 - `state/` holds all keys/kubeconfig/audit-logs (gitignored, survives reboot).
 - v1 lab is fully torn down; `main` is reference-only.
 
@@ -110,7 +116,7 @@ If anything fails, `lab status` ends with a `NEXT:` hint.
 2. Phase-3 gate: apply a deny policy between segments and prove allowed/denied
    flows with real guest traffic (`lab policy apply/test`, FR-4).
 3. `lab vm console` (needs virtctl on the host or via outer VM).
-4. Switchboard policy controls and live import percentages (`lab web`, FR-5).
+4. Switchboard policy controls and live import percentages (`lab-ui`, FR-5).
 
 ## Notes and gotchas discovered this session (already fixed in code)
 

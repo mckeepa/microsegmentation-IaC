@@ -57,6 +57,10 @@ IDs are stable; reference them in design docs, commits, and tests.
   separately.
 - **FR-2.11** Allow an explicit, audit-logged package update of an existing
   running VM without replacing its disk or automatically rebooting it.
+- **FR-2.12** Allow the RDP desktop session for each running desktop VM to be
+  selected independently. Rocky desktop VMs default to XFCE; Ubuntu desktop
+  VMs default to GNOME and may select XFCE. Session changes affect only the
+  selected VM and are not silently persisted as disk replacements.
 
 ## FR-3 Access (phase 2)
 
@@ -98,3 +102,8 @@ IDs are stable; reference them in design docs, commits, and tests.
   provisioning, and the progress of other long-running tasks when available.
   When no percentage is reported, show the current state instead; do not
   present image import progress as overall desktop installation progress.
+- **FR-5.5** Show each VM's blueprint, distro/OS, desktop capability and RDP
+  username alongside its lifecycle and network status.
+- **FR-5.6** Generate RDP commands for fixed size, resizable/dynamic resolution,
+  and smart sizing. The UI shows the selected command and allows copy-to-
+  clipboard while keeping loopback and certificate policy settings unchanged.

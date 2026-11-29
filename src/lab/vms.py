@@ -16,13 +16,13 @@ import typer
 import yaml
 
 from lab.cluster import Cluster
-from lab.config import REPO_ROOT, VMDef
+from lab.config import REPO_ROOT, VMDef, kubectl_command
 from lab.host import ProvisionError, ensure_keypair
 
 BLUEPRINTS_DIR = REPO_ROOT / "blueprints"
 MANAGED_LABEL = "lab.local/managed-by"
 MANAGED_VALUE = "microsegmentation-iac-v2"
-KUBECTL = "sudo k3s kubectl"
+KUBECTL = kubectl_command()
 
 
 @dataclass(frozen=True)
@@ -189,6 +189,25 @@ def _get_managed_json(cluster: Cluster, kind: str) -> list[dict[str, Any]]:
     return list(items)
 
 
+def blueprint_inventory_details(blueprint_name: str, rdp_enabled: bool) -> dict[str, str]:
+    """Resolve display-only distro and desktop metadata for the switchboard."""
+    try:
+        blueprint = load_blueprint(blueprint_name)
+        os_name = blueprint.os
+    except ProvisionError:
+        os_name = "Unknown"
+    distro = {
+        "ubuntu-24.04": "Ubuntu 24.04",
+        "rocky-9": "Rocky 9",
+        "rocky-10": "Rocky 10",
+    }.get(os_name, os_name)
+    return {
+        "distro": distro,
+        "os": os_name,
+        "desktop": "Yes (RDP)" if rdp_enabled else "No",
+    }
+
+
 def vm_inventory(cluster: Cluster, configured: tuple[VMDef, ...]) -> list[dict[str, Any]]:
     """Return switchboard/CLI inventory as structured data."""
     managed = _get_managed_json(cluster, "vm")
@@ -243,11 +262,16 @@ def vm_inventory(cluster: Cluster, configured: tuple[VMDef, ...]) -> list[dict[s
         )
         dv_status = dv.get("status", {})
         progress = dv_status.get("progress")
+        blueprint_name = str(meta.get("labels", {}).get("lab.local/blueprint", "?"))
+        details = blueprint_inventory_details(blueprint_name, rdp_enabled=name in rdp_config)
         inventory.append(
             {
                 "name": name,
                 "segment": namespace,
-                "blueprint": meta.get("labels", {}).get("lab.local/blueprint", "?"),
+                "blueprint": blueprint_name,
+                "distro": details["distro"],
+                "os": details["os"],
+                "desktop": details["desktop"],
                 "status": vm.get("status", {}).get("printableStatus", "Unknown"),
                 "instance_status": vmi.get("status", {}).get("phase", "Stopped"),
                 "ready": readiness == "True",

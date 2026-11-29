@@ -14,6 +14,7 @@ from lab.access import guest_ssh_command
 from lab.config import OuterVM, Size, VMDef
 from lab.host import ProvisionError
 from lab.vms import (
+    blueprint_inventory_details,
     cloud_init_secret_manifest,
     load_blueprint,
     render_guest_user_data,
@@ -50,6 +51,17 @@ def test_repo_blueprints_load_with_pinned_images() -> None:
 def test_unknown_blueprint_lists_available() -> None:
     with pytest.raises(ProvisionError, match="available"):
         load_blueprint("no-such-blueprint")
+
+
+def test_blueprint_inventory_details_identify_distro_and_desktop() -> None:
+    ubuntu = blueprint_inventory_details("ubuntu-desktop", rdp_enabled=True)
+    assert ubuntu["distro"] == "Ubuntu 24.04"
+    assert ubuntu["os"] == "ubuntu-24.04"
+    assert ubuntu["desktop"] == "Yes (RDP)"
+
+    rocky = blueprint_inventory_details("rocky-server", rdp_enabled=False)
+    assert rocky["distro"] == "Rocky 10"
+    assert rocky["desktop"] == "No"
 
 
 def test_guest_user_data_injects_key_and_disables_passwords() -> None:

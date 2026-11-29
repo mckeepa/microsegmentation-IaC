@@ -27,9 +27,9 @@ def test_help_shows_vm_and_rdp_examples() -> None:
 
 
 def test_web_switchboard_starts() -> None:
-    from lab import webui
+    from lab_ui import app as ui_app
 
-    with patch.object(webui, "run_web", return_value=0):
+    with patch.object(ui_app, "run_web", return_value=0):
         result = runner.invoke(app, ["web"])
     assert result.exit_code == 0
 

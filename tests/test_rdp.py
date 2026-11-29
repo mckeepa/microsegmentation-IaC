@@ -189,6 +189,48 @@ def test_install_xfce_rdp_fallback_configures_start_session(
     assert "/etc/xrdp/startwm.sh" in script
 
 
+@pytest.mark.parametrize(
+    ("blueprint", "desktop", "expected"),
+    [
+        ("ubuntu-desktop", "gnome", "gnome-session --session=ubuntu"),
+        ("ubuntu-desktop", "xfce", "startxfce4"),
+        ("rocky-desktop", "distro-default", "startxfce4"),
+    ],
+)
+def test_set_desktop_session_is_per_vm(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    blueprint: str,
+    desktop: str,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    monkeypatch.setattr(
+        access,
+        "_guest_address",
+        lambda *_args, **_kwargs: ("10.0.0.10", "labadmin"),
+    )
+    execute = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(access, "run", execute)
+    vm = VMDef(
+        name="desktop-vm",
+        blueprint=blueprint,
+        size=Size(vcpus=4, memory_gib=6, disk_gib=30),
+        segment="mgmt",
+        ports=(22,),
+        run=True,
+        rdp=RDPConfig(local_port=13390, user="desktop"),
+    )
+
+    assert access.set_desktop_session(cluster, vm, desktop) == 0
+    script = execute.call_args.args[0][-1]
+    assert expected in script
+
+
 def test_rdp_duplicate_ports_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "lab.yaml"
     path.write_text(

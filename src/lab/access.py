@@ -434,3 +434,73 @@ def install_xfce_rdp_fallback(cluster: Cluster, vm: VMDef) -> int:
     if result.returncode != 0:
         raise ProvisionError(f"{vm.name}: failed to install XFCE RDP fallback")
     return result.returncode
+
+
+def set_desktop_session(cluster: Cluster, vm: VMDef, desktop: str) -> int:
+    """Set the RDP window manager for one VM, with distro-aware defaults."""
+    if vm.rdp is None:
+        raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
+    allowed = {"xfce", "gnome", "distro-default"}
+    if desktop not in allowed:
+        raise ProvisionError(f"{vm.name}: unsupported desktop session {desktop!r}")
+    guest_ip, guest_user = _guest_address(cluster, vm.name, vm=vm)
+    ssh = guest_ssh_command(cluster.vm, cluster.ip, vm.name, guest_ip, guest_user)
+    blueprint = load_blueprint(vm.blueprint)
+
+    if desktop == "distro-default":
+        resolved = "xfce" if blueprint.os.startswith("rocky") else "gnome"
+    else:
+        resolved = desktop
+
+    if resolved == "gnome":
+        if not blueprint.os.startswith("ubuntu"):
+            raise ProvisionError(
+                f"{vm.name}: GNOME restore is only supported for Ubuntu desktop blueprints"
+            )
+        script = (
+            "set -eu\n"
+            "sudo -n loginctl terminate-user desktop 2>/dev/null || true\n"
+            "printf '%s\\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' "
+            "'unset XDG_RUNTIME_DIR' 'export GNOME_SHELL_SESSION_MODE=ubuntu' "
+            "'export XDG_CURRENT_DESKTOP=ubuntu:GNOME' "
+            "'exec dbus-run-session -- gnome-session --session=ubuntu' "
+            "| sudo -n tee /etc/xrdp/startwm.sh >/dev/null\n"
+            "sudo -n chmod 0755 /etc/xrdp/startwm.sh\n"
+            "printf '%s\\n' 'exec dbus-run-session -- gnome-session --session=ubuntu' "
+            "| sudo -n tee /home/desktop/.xsession >/dev/null\n"
+            "sudo -n chown desktop:desktop /home/desktop/.xsession\n"
+            "sudo -n systemctl restart xrdp-sesman xrdp\n"
+        )
+    else:
+        script = (
+            "set -eu\n"
+            "sudo -n loginctl terminate-user desktop 2>/dev/null || true\n"
+            "printf '%s\\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' "
+            "'unset XDG_RUNTIME_DIR' 'exec dbus-run-session -- startxfce4' "
+            "| sudo -n tee /etc/xrdp/startwm.sh >/dev/null\n"
+            "sudo -n chmod 0755 /etc/xrdp/startwm.sh\n"
+            "printf '%s\\n' 'exec dbus-run-session -- startxfce4' "
+            "| sudo -n tee /home/desktop/.xsession >/dev/null\n"
+            "sudo -n chown desktop:desktop /home/desktop/.xsession\n"
+            "sudo -n systemctl restart xrdp-sesman xrdp\n"
+        )
+    result = run(
+        [
+            *ssh[:-1],
+            "-o",
+            "BatchMode=yes",
+            ssh[-1],
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            shlex.quote(script),
+        ],
+        description=f"set {resolved} RDP session for {vm.name}",
+        check=False,
+        capture=False,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise ProvisionError(f"{vm.name}: failed to set {resolved} desktop session")
+    return result.returncode

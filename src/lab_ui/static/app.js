@@ -37,6 +37,18 @@ async function load() {
           <summary>Actions</summary>
           <menu>
             <h4>RDP / admin</h4>
+            <form onsubmit="openRdpChoice(event, '${vm.name}')">
+              <label>Desktop size</label>
+              <select id="rdp-mode-${vm.name}">
+                <option value="fixed">Fixed size</option>
+                <option value="resizable">Resizable window</option>
+                <option value="smart">Smart sizing</option>
+              </select>
+              <label>Fixed/smart size</label>
+              <input id="rdp-size-${vm.name}" value="1280x800"
+                placeholder="1280x800">
+              <button type="submit" ${reachable ? "" : "disabled"}>Show RDP command</button>
+            </form>
             <button onclick="openVmPassword('${vm.name}','${vm.rdp_user}')"
               ${reachable ? "" : "disabled"}>Set RDP password</button>
             <button onclick="fixRdp('${vm.name}')"
@@ -47,11 +59,25 @@ async function load() {
               ${reachable ? "" : "disabled"}>End desktop sessions</button>
             <button onclick="installXfce('${vm.name}')"
               ${reachable ? "" : "disabled"}>Install XFCE RDP fallback</button>
+            <form onsubmit="setDesktop(event, '${vm.name}')">
+              <label>Desktop session</label>
+              <select id="desktop-${vm.name}">
+                <option value="distro-default">Distro default</option>
+                <option value="xfce">XFCE</option>
+                ${vm.blueprint === "ubuntu-desktop"
+                  ? '<option value="gnome">GNOME</option>'
+                  : ""}
+              </select>
+              <button type="submit" ${reachable ? "" : "disabled"}>Set desktop</button>
+            </form>
           </menu>
         </details>` : "";
       return `
       <tr><td>${vm.name}</td><td>${vm.segment}</td>
       <td class="${vm.ready ? "ok" : "muted"}">${vm.status}</td><td>${vm.ip || "-"}</td>
+      <td>${vm.blueprint}</td>
+      <td>${vm.distro}</td>
+      <td>${vm.desktop}</td>
       <td>${vm.rdp_user || "-"}</td>
       <td>${vm.import_phase}${vm.import_progress ? " " + vm.import_progress : ""}</td>
       <td>
@@ -76,7 +102,7 @@ async function load() {
     ).join("");
   } catch (error) {
     document.querySelector("#vms").innerHTML =
-      `<tr><td colspan="7" class="bad">${error}</td></tr>`;
+    `<tr><td colspan="10" class="bad">${error}</td></tr>`;
   }
 }
 
@@ -98,6 +124,27 @@ async function act(name, action) {
       const result = await api(`/api/vms/${name}/${action}`, "POST");
       feedback(`${name}: ${result.action}`);
       await load();
+    }
+
+    async function openRdpChoice(event, name) {
+      event.preventDefault();
+      const mode = document.querySelector(`#rdp-mode-${name}`).value;
+      const size = document.querySelector(`#rdp-size-${name}`).value;
+      try {
+        const result = await api(`/api/vms/${name}/rdp`, "POST", {
+          size_mode: mode,
+          size,
+        });
+        document.querySelector("#rdp-command").innerHTML =
+          `<p>RDP tunnel: ${result.endpoint} (user: ${result.user})</p>` +
+          `<code class="command">${result.command}</code>` +
+          `<button id="copy-rdp" type="button">Copy RDP command</button>`;
+        document.querySelector("#copy-rdp").onclick = () => {
+          navigator.clipboard.writeText(result.command);
+          feedback("RDP command copied to the clipboard.");
+        };
+        feedback(`RDP command ready for ${name}.`);
+      } catch (error) { feedback(error.message, true); }
     }
   } catch (error) { feedback(error.message, true); }
 }
@@ -146,6 +193,16 @@ async function installXfce(name) {
   try {
     feedback(`Installing XFCE RDP fallback on ${name}; this may take several minutes...`);
     const result = await api(`/api/vms/${name}/install-xfce`, "POST");
+    feedback(result.message);
+  } catch (error) { feedback(error.message, true); }
+}
+
+async function setDesktop(event, name) {
+  event.preventDefault();
+  const desktop = document.querySelector(`#desktop-${name}`).value;
+  try {
+    feedback(`Setting ${desktop} desktop session on ${name}...`);
+    const result = await api(`/api/vms/${name}/desktop`, "POST", { desktop });
     feedback(result.message);
   } catch (error) { feedback(error.message, true); }
 }

@@ -1,0 +1,9 @@
+host: 127.0.0.1
+port: 8765
+labd_url: http://127.0.0.1:8766
+labd_verify_tls: true
+labd_token: ""
+labd_username: lab
+labd_password_file: state/secrets/web_password
+username: lab
+password_file: state/secrets/web_password

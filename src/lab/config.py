@@ -1,14 +1,17 @@
 """Load and validate lab.yaml, and resolve the gitignored state/ paths."""
 
 import os
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LAB_YAML = REPO_ROOT / "lab.yaml"
+LAB_UI_YAML = REPO_ROOT / "lab-ui.yaml"
+LABD_YAML = REPO_ROOT / "labd.yaml"
 
 
 class ConfigError(Exception):
@@ -16,7 +19,11 @@ class ConfigError(Exception):
 
 
 def state_dir() -> Path:
-    return Path(os.environ.get("LAB_STATE_DIR", REPO_ROOT / "state"))
+    override = os.environ.get("LAB_STATE_DIR")
+    if override:
+        return Path(override)
+    labd = load_labd_config()
+    return Path(labd.state_dir)
 
 
 def secrets_dir() -> Path:
@@ -84,6 +91,152 @@ class LabConfig:
     vms: tuple[VMDef, ...]
 
 
+@dataclass(frozen=True)
+class UIConfig:
+    host: str
+    port: int
+    labd_url: str
+    username: str
+    password_file: str
+    labd_username: str = ""
+    labd_password_file: str = ""
+    labd_token: str = ""
+    labd_ca_cert: str = ""
+    labd_verify_tls: bool = True
+
+
+@dataclass(frozen=True)
+class LabDConfig:
+    host: str
+    port: int
+    username: str
+    password_file: str = ""
+    token: str = ""
+    lab_yaml: str = ""
+    state_dir: str = ""
+    kubernetes: "KubernetesConfig | None" = None
+    outer_ssh: "OuterSSHConfig | None" = None
+
+
+@dataclass(frozen=True)
+class KubernetesConfig:
+    kubeconfig: str
+    context: str = ""
+    kubectl: str = "kubectl"
+    transport: str = "ssh"
+
+
+@dataclass(frozen=True)
+class OuterSSHConfig:
+    host: str = ""
+    user: str = ""
+    key: str = ""
+    known_hosts: str = ""
+
+
+def _absolute_from_repo(value: str) -> str:
+    candidate = Path(value).expanduser()
+    if not candidate.is_absolute():
+        candidate = REPO_ROOT / candidate
+    return str(candidate)
+
+
+def _read_config_mapping(path: Path, name: str) -> dict[str, Any]:
+    if not path.is_file():
+        raise ConfigError(f"{name} config not found: {path}")
+    loaded = yaml.safe_load(path.read_text())
+    if not isinstance(loaded, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    return cast(dict[str, Any], loaded)
+
+
+def _required(value: dict[str, Any], key: str, context: str) -> Any:
+    if key not in value:
+        raise ConfigError(f"{context}: missing required key '{key}'")
+    return value[key]
+
+
+def load_ui_config(path: Path | None = None) -> UIConfig:
+    config_path = path or Path(os.environ.get("LAB_UI_CONFIG", LAB_UI_YAML))
+    raw = _read_config_mapping(config_path, "UI")
+    port = int(_required(raw, "port", str(config_path)))
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"{config_path}: port must be between 1 and 65535")
+    ca_cert = str(raw.get("labd_ca_cert", ""))
+    password_file = str(_required(raw, "password_file", str(config_path)))
+    return UIConfig(
+        host=str(_required(raw, "host", str(config_path))),
+        port=port,
+        labd_url=str(_required(raw, "labd_url", str(config_path))),
+        username=str(_required(raw, "username", str(config_path))),
+        password_file=_absolute_from_repo(password_file),
+        labd_token=str(raw.get("labd_token", "")),
+        labd_username=str(raw.get("labd_username", "")),
+        labd_password_file=_absolute_from_repo(str(raw["labd_password_file"]))
+        if raw.get("labd_password_file")
+        else "",
+        labd_ca_cert=_absolute_from_repo(ca_cert) if ca_cert else "",
+        labd_verify_tls=bool(raw.get("labd_verify_tls", True)),
+    )
+
+
+def load_labd_config(path: Path | None = None) -> LabDConfig:
+    config_path = path or Path(os.environ.get("LABD_CONFIG", LABD_YAML))
+    raw = _read_config_mapping(config_path, "labd")
+    port = int(_required(raw, "port", str(config_path)))
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"{config_path}: port must be between 1 and 65535")
+
+    k8s_value = raw.get("kubernetes")
+    ssh_value = raw.get("outer_ssh")
+    if not isinstance(k8s_value, dict) or not isinstance(ssh_value, dict):
+        raise ConfigError(f"{config_path}: kubernetes and outer_ssh must be mappings")
+    k8s = cast(dict[str, Any], k8s_value)
+    ssh = cast(dict[str, Any], ssh_value)
+    transport = str(_required(k8s, "transport", "kubernetes"))
+    if transport not in {"ssh", "kubeconfig"}:
+        raise ConfigError(f"{config_path}: kubernetes.transport must be 'ssh' or 'kubeconfig'")
+    kubeconfig = str(_required(k8s, "kubeconfig", "kubernetes"))
+    kubernetes = KubernetesConfig(
+        kubeconfig=_absolute_from_repo(kubeconfig),
+        context=str(k8s.get("context", "")),
+        kubectl=str(_required(k8s, "kubectl", "kubernetes")),
+        transport=transport,
+    )
+    outer_ssh = OuterSSHConfig(
+        host=str(ssh.get("host", "")),
+        user=str(ssh.get("user", "")),
+        key=_absolute_from_repo(str(ssh["key"])) if ssh.get("key") else "",
+        known_hosts=_absolute_from_repo(str(ssh["known_hosts"])) if ssh.get("known_hosts") else "",
+    )
+    return LabDConfig(
+        host=str(_required(raw, "host", str(config_path))),
+        port=port,
+        username=str(_required(raw, "username", str(config_path))),
+        password_file=_absolute_from_repo(str(_required(raw, "password_file", str(config_path)))),
+        token=str(raw.get("token", "")),
+        lab_yaml=_absolute_from_repo(str(_required(raw, "lab_yaml", str(config_path)))),
+        state_dir=_absolute_from_repo(str(_required(raw, "state_dir", str(config_path)))),
+        kubernetes=kubernetes,
+        outer_ssh=outer_ssh,
+    )
+
+
+def kubectl_command(kubernetes: KubernetesConfig | None = None) -> str:
+    config = kubernetes
+    if config is None:
+        labd = load_labd_config()
+        if labd.kubernetes is None:
+            raise ConfigError("labd Kubernetes configuration is missing")
+        config = labd.kubernetes
+    if config.transport == "ssh":
+        return "sudo k3s kubectl"
+    parts = [shlex.quote(config.kubectl), "--kubeconfig", shlex.quote(config.kubeconfig)]
+    if config.context:
+        parts.extend(["--context", shlex.quote(config.context)])
+    return " ".join(parts)
+
+
 def _require(mapping: dict[str, Any], key: str, context: str) -> Any:
     if key not in mapping:
         raise ConfigError(f"{context}: missing required key '{key}'")
@@ -96,7 +249,10 @@ def _positive_int(value: Any, key: str, context: str) -> int:
     return value
 
 
-def load_config(path: Path = LAB_YAML) -> LabConfig:
+def load_config(path: Path | None = None) -> LabConfig:
+    if path is None:
+        labd = load_labd_config()
+        path = Path(labd.lab_yaml)
     if not path.is_file():
         raise ConfigError(f"lab definition not found: {path}")
     raw = yaml.safe_load(path.read_text())

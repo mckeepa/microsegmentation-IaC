@@ -15,10 +15,11 @@ from collections.abc import Callable
 import typer
 
 from lab import versions
-from lab.config import OuterVM, secrets_dir
+from lab.config import OuterVM, kubectl_command, load_labd_config, secrets_dir
 from lab.host import ProvisionError, discover_ip, ssh_run
+from lab.run import run
 
-KUBECTL = "sudo k3s kubectl"
+KUBECTL = kubectl_command()
 
 
 def k3s_install_command() -> str:
@@ -56,7 +57,9 @@ class Cluster:
 
     def __init__(self, vm: OuterVM, ip: str | None = None):
         self.vm = vm
-        self.ip = ip or discover_ip(vm.name)
+        labd = load_labd_config()
+        outer = labd.outer_ssh
+        self.ip = ip or (outer.host if outer is not None else "") or discover_ip(vm.name)
         if not self.ip:
             raise ProvisionError(f"{vm.name} has no address; is it running?")
 
@@ -68,6 +71,20 @@ class Cluster:
         timeout: float | None = 300,
         input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        labd = load_labd_config()
+        kubernetes = labd.kubernetes
+        if (
+            kubernetes is not None
+            and kubernetes.transport == "kubeconfig"
+            and command.startswith("kubectl ")
+        ):
+            return run(
+                ["bash", "-lc", command],
+                description=description,
+                check=check,
+                timeout=timeout,
+                input_text=input_text,
+            )
         return ssh_run(
             self.vm,
             self.ip,

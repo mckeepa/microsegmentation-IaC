@@ -17,7 +17,7 @@ from pathlib import Path
 import typer
 
 from lab import versions
-from lab.config import OuterVM, cache_dir, secrets_dir
+from lab.config import OuterVM, cache_dir, load_labd_config, secrets_dir
 from lab.run import CommandError, run
 
 VIRSH = ["virsh", "-c", "qemu:///system"]
@@ -266,8 +266,18 @@ def virt_install_args(vm: OuterVM, iso_path: Path, seed_iso: Path) -> list[str]:
 
 
 def ssh_options(vm: OuterVM) -> list[str]:
-    key_path = secrets_dir() / f"{vm.name}_ed25519"
-    known_hosts = secrets_dir() / f"{vm.name}_known_hosts"
+    labd = load_labd_config()
+    ssh_config = labd.outer_ssh
+    key_path = (
+        Path(ssh_config.key)
+        if ssh_config is not None and ssh_config.key
+        else secrets_dir() / f"{vm.name}_ed25519"
+    )
+    known_hosts = (
+        Path(ssh_config.known_hosts)
+        if ssh_config is not None and ssh_config.known_hosts
+        else secrets_dir() / f"{vm.name}_known_hosts"
+    )
     return [
         "-i",
         str(key_path),
@@ -294,8 +304,11 @@ def ssh_run(
     input_text: str | None = None,
 ) -> "subprocess.CompletedProcess[str]":
     """Run one shell command on the outer VM over SSH (audit-logged, NFR-6)."""
+    labd = load_labd_config()
+    ssh_config = labd.outer_ssh
+    user = ssh_config.user if ssh_config is not None and ssh_config.user else vm.user
     return run(
-        ["ssh", *ssh_options(vm), f"{vm.user}@{ip}", command],
+        ["ssh", *ssh_options(vm), f"{user}@{ip}", command],
         description=description,
         check=check,
         timeout=timeout,
