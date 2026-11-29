@@ -237,6 +237,61 @@ def image_verify(blueprint_name: str, version: Annotated[str, typer.Argument()] 
         verify_image(cluster, load_blueprint(blueprint_name), version)
 
 
+@image_app.command("fetch")
+def image_fetch(blueprint_name: str) -> None:
+    """Download and checksum-verify a blueprint's guest image."""
+    from lab.images import fetch_image
+    from lab.vms import load_blueprint
+
+    with _vm_errors():
+        blueprint = load_blueprint(blueprint_name)
+        fetch_image(blueprint.image_url, blueprint.image_sha256)
+
+
+@image_app.command("build-base")
+def image_build_base(blueprint_name: str) -> None:
+    """Build an experimental Ubuntu server base disk in the outer VM."""
+    from lab.image_builder import build
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        build(cluster, load_blueprint(blueprint_name), patch=False)
+
+
+@image_app.command("patch")
+def image_patch(blueprint_name: str) -> None:
+    """Build an experimental patched disk from the local base image."""
+    from lab.image_builder import build
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        build(cluster, load_blueprint(blueprint_name), patch=True)
+
+
+@image_app.command("list")
+def image_list(blueprint_name: str) -> None:
+    """List experimental local disk-image versions."""
+    from lab.image_builder import list_images
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        list_images(cluster, load_blueprint(blueprint_name))
+
+
+@image_app.command("verify")
+def image_verify(blueprint_name: str, version: Annotated[str, typer.Argument()] = "latest") -> None:
+    """Verify a local image checksum and manifest (default: latest)."""
+    from lab.image_builder import verify_image
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        verify_image(cluster, load_blueprint(blueprint_name), version)
+
+
 @vm_app.command("apply")
 def vm_apply() -> None:
     """Reconcile lab.yaml definitions to the cluster (FR-2.2)."""

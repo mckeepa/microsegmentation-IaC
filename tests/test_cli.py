@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from typer.testing import CliRunner
 
 from lab import cli, image_builder
-from lab.cli import app
+from lab.cli import NOT_IMPLEMENTED_EXIT_CODE, app
 
 runner = CliRunner()
 
