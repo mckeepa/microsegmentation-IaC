@@ -1,5 +1,6 @@
 """VM reconciliation tests: blueprints, manifests, and guest access commands."""
 
+import base64
 import json
 import shlex
 import subprocess
@@ -12,7 +13,12 @@ from lab import access
 from lab.access import guest_ssh_command
 from lab.config import OuterVM, Size, VMDef
 from lab.host import ProvisionError
-from lab.vms import load_blueprint, render_guest_user_data, vm_manifest
+from lab.vms import (
+    cloud_init_secret_manifest,
+    load_blueprint,
+    render_guest_user_data,
+    vm_manifest,
+)
 
 WEB = VMDef(
     name="web-01",
@@ -67,7 +73,7 @@ def test_ubuntu_desktop_cloud_init_renders_and_configures_rdp() -> None:
     script = config["write_files"][0]["content"]
     assert "apt-get -y install ubuntu-desktop xrdp xorgxrdp" in script
     assert "port=tcp://127.0.0.1:3389" in script
-    assert "GNOME_SHELL_SESSION_MODE=ubuntu" in script
+    assert "startxfce4" in script
     assert script.index("adduser xrdp ssl-cert") < script.index("systemctl restart xrdp")
     assert script.index("port=tcp://127.0.0.1:3389") < script.index("systemctl restart xrdp")
     files = {item["path"]: item["content"] for item in config["write_files"]}
@@ -97,6 +103,23 @@ def test_vm_manifest_encodes_definition() -> None:
     dv = manifest["spec"]["dataVolumeTemplates"][0]
     assert dv["spec"]["storage"]["resources"]["requests"]["storage"] == "10Gi"
     assert dv["spec"]["source"]["http"]["url"] == blueprint.image_url
+    cloud_init = manifest["spec"]["template"]["spec"]["volumes"][1]["cloudInitNoCloud"]
+    assert cloud_init == {"secretRef": {"name": "web-01-cloud-init"}}
+    assert "userData" not in cloud_init
+
+
+def test_cloud_init_secret_holds_rendered_userdata() -> None:
+    secret = cloud_init_secret_manifest(WEB, "#cloud-config\nhostname: web-01\n")
+    assert secret["metadata"] == {
+        "name": "web-01-cloud-init",
+        "namespace": "web",
+        "labels": {
+            "lab.local/managed-by": "microsegmentation-iac-v2",
+            "lab.local/segment": "web",
+        },
+    }
+    encoded = secret["data"]["userdata"]
+    assert base64.b64decode(encoded).decode() == "#cloud-config\nhostname: web-01\n"
 
 
 def test_halted_when_run_false() -> None:

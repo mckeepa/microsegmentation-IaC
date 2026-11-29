@@ -7,6 +7,7 @@ through the cluster's kubectl over audit-logged SSH. VM run state is
 declarative via runStrategy; deletion always requires explicit confirmation.
 """
 
+import base64
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -116,11 +117,37 @@ def vm_manifest(vm: VMDef, blueprint: Blueprint, user_data: str) -> dict[str, An
                     "networks": [{"name": "default", "pod": {}}],
                     "volumes": [
                         {"name": "root", "dataVolume": {"name": f"{vm.name}-root"}},
-                        {"name": "cloudinit", "cloudInitNoCloud": {"userData": user_data}},
+                        {
+                            "name": "cloudinit",
+                            "cloudInitNoCloud": {
+                                "secretRef": {"name": cloud_init_secret_name(vm.name)}
+                            },
+                        },
                     ],
                 },
             },
         },
+    }
+
+
+def cloud_init_secret_name(vm_name: str) -> str:
+    return f"{vm_name}-cloud-init"
+
+
+def cloud_init_secret_manifest(vm: VMDef, user_data: str) -> dict[str, Any]:
+    return {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": cloud_init_secret_name(vm.name),
+            "namespace": vm.segment,
+            "labels": {
+                MANAGED_LABEL: MANAGED_VALUE,
+                "lab.local/segment": vm.segment,
+            },
+        },
+        "type": "Opaque",
+        "data": {"userdata": base64.b64encode(user_data.encode()).decode("ascii")},
     }
 
 
@@ -140,6 +167,7 @@ def apply_vms(cluster: Cluster, vms: tuple[VMDef, ...]) -> None:
         blueprint = load_blueprint(vm.blueprint)
         _, public_key = ensure_keypair(vm.name)
         user_data = render_guest_user_data(blueprint, vm.name, public_key)
+        manifests.append(cloud_init_secret_manifest(vm, user_data))
         manifests.append(vm_manifest(vm, blueprint, user_data))
     output = _apply(cluster, manifests, f"apply {len(vms)} VM definitions")
     typer.echo(output)
@@ -161,43 +189,103 @@ def _get_managed_json(cluster: Cluster, kind: str) -> list[dict[str, Any]]:
     return list(items)
 
 
+def vm_inventory(cluster: Cluster, configured: tuple[VMDef, ...]) -> list[dict[str, Any]]:
+    """Return switchboard/CLI inventory as structured data."""
+    managed = _get_managed_json(cluster, "vm")
+    instances = {
+        (item["metadata"]["namespace"], item["metadata"]["name"]): item
+        for item in _get_managed_json(cluster, "vmi")
+    }
+    dv_result = cluster.rsh(
+        f"{KUBECTL} get datavolume -A -o json",
+        "list VM data volumes",
+        check=False,
+    )
+    data_volumes = (
+        {
+            (item["metadata"]["namespace"], item["metadata"]["name"]): item
+            for item in json.loads(dv_result.stdout).get("items", [])
+        }
+        if dv_result.returncode == 0
+        else {}
+    )
+    rdp_config = {vm.name: vm.rdp for vm in configured if vm.rdp is not None}
+    inventory: list[dict[str, Any]] = []
+
+    for vm in managed:
+        meta = vm["metadata"]
+        name = str(meta["name"])
+        namespace = str(meta["namespace"])
+        key = (namespace, name)
+        vmi = instances.get(key, {})
+        dv = data_volumes.get((namespace, f"{name}-root"), {})
+        interfaces = vmi.get("status", {}).get("interfaces", [])
+        ip = interfaces[0].get("ipAddress", "") if interfaces else ""
+        readiness = next(
+            (
+                str(condition["status"])
+                for condition in vm.get("status", {}).get("conditions", [])
+                if condition["type"] == "Ready"
+            ),
+            "False",
+        )
+        ports = vm["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"][0].get(
+            "ports", []
+        )
+        domain = vm["spec"]["template"]["spec"]["domain"]
+        dv_template = vm["spec"].get("dataVolumeTemplates", [{}])[0]
+        disk_request = (
+            dv_template.get("spec", {})
+            .get("storage", {})
+            .get("resources", {})
+            .get("requests", {})
+            .get("storage", "")
+        )
+        dv_status = dv.get("status", {})
+        progress = dv_status.get("progress")
+        inventory.append(
+            {
+                "name": name,
+                "segment": namespace,
+                "blueprint": meta.get("labels", {}).get("lab.local/blueprint", "?"),
+                "status": vm.get("status", {}).get("printableStatus", "Unknown"),
+                "instance_status": vmi.get("status", {}).get("phase", "Stopped"),
+                "ready": readiness == "True",
+                "ip": ip,
+                "ports": [int(port["port"]) for port in ports],
+                "rdp": name in rdp_config,
+                "rdp_user": rdp_config[name].user if name in rdp_config else "",
+                "vcpus": domain["cpu"]["cores"],
+                "memory_gib": domain["memory"]["guest"],
+                "disk": disk_request,
+                "labels": meta.get("labels", {}),
+                "import_phase": dv_status.get("phase", "Unknown"),
+                "import_progress": progress,
+            }
+        )
+    return sorted(inventory, key=lambda item: str(item["name"]))
+
+
 def list_vms(cluster: Cluster) -> None:
     """Show status, IP, sizing, ports, and access for every managed VM (FR-2.4)."""
-    vms = _get_managed_json(cluster, "vm")
-    vmis = {
-        (i["metadata"]["namespace"], i["metadata"]["name"]): i
-        for i in _get_managed_json(cluster, "vmi")
-    }
-    if not vms:
-        typer.echo("No managed VMs found. Define them in lab.yaml and run `lab vm apply`.")
+    from lab.config import load_config
+
+    inventory = vm_inventory(cluster, load_config().vms)
+    if not inventory:
+        typer.echo("No managed VMs found. Define them in lab.yaml and run `uv run lab vm apply`.")
         return
     header = (
         f"{'NAME':<12} {'SEGMENT':<8} {'BLUEPRINT':<14} {'STATUS':<14} "
         f"{'READY':<6} {'IP':<15} PORTS"
     )
     typer.echo(header)
-    for vm in vms:
-        meta = vm["metadata"]
-        key = (meta["namespace"], meta["name"])
-        vmi = vmis.get(key, {})
-        interfaces = vmi.get("status", {}).get("interfaces", [])
-        ip = interfaces[0].get("ipAddress", "") if interfaces else ""
-        ports = vm["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"][0].get(
-            "ports", []
-        )
-        ready = next(
-            (
-                c["status"]
-                for c in vm.get("status", {}).get("conditions", [])
-                if c["type"] == "Ready"
-            ),
-            "False",
-        )
+    for vm in inventory:
         typer.echo(
-            f"{meta['name']:<12} {meta['namespace']:<8} "
-            f"{meta['labels'].get('lab.local/blueprint', '?'):<14} "
-            f"{vm.get('status', {}).get('printableStatus', 'Unknown'):<14} "
-            f"{ready:<6} {ip:<15} {','.join(str(p['port']) for p in ports)}"
+            f"{vm['name']:<12} {vm['segment']:<8} "
+            f"{vm['blueprint']:<14} "
+            f"{vm['status']:<14} "
+            f"{str(vm['ready']):<6} {vm['ip']:<15} "
+            f"{','.join(str(port) for port in vm['ports'])}"
         )
 
 

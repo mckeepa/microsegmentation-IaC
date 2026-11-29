@@ -20,7 +20,7 @@ app = typer.Typer(
         "  uv run lab vm list                 List VMs\n"
         "  uv run lab rdp desk-01             Start one RDP loopback\n"
         "  uv run lab rdp --all               Start all configured RDP loopbacks\n"
-        "  xfreerdp3 /v:127.0.0.1:13389 /u:desktop /d: /cert:tofu /dynamic-resolution\n\n"
+        "  xfreerdp3 /v:127.0.0.1:13389 /u:desktop /d: /cert:tofu /bpp:32\n\n"
         "RDP tunnels require running, configured desktop VMs. "
         "Use the printed port and desktop username to connect."
     ),
@@ -106,7 +106,9 @@ def provision(
         typer.secho(f"Error: {error}", err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from None
     if not dry_run:
-        typer.echo("NEXT: run `lab status` to verify, then define VMs in lab.yaml (phase 2).")
+        typer.echo(
+            "NEXT: run `uv run lab status` to verify, then define VMs in lab.yaml (phase 2)."
+        )
 
 
 @app.command()
@@ -175,7 +177,9 @@ def rdp(
 @app.command()
 def web() -> None:
     """Run the local switchboard web UI (FR-5)."""
-    _todo(4)
+    from lab.webui import run_web
+
+    raise typer.Exit(run_web())
 
 
 @image_app.command("fetch")

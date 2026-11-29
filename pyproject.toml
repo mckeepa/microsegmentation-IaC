@@ -6,6 +6,9 @@ requires-python = ">=3.12"
 dependencies = [
     "typer>=0.12",
     "pyyaml>=6",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "python-multipart>=0.0.20",
 ]
 
 [project.scripts]
@@ -16,6 +19,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pytest>=8",
+    "httpx2",
     "types-pyyaml",
 ]
 

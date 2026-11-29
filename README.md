@@ -58,6 +58,59 @@ Check that long-running pods are `Running` and ready, and completed jobs are
 `Completed`. Investigate pods in error or crash-loop states. This direct SSH
 command does not go through the `lab` audit logger.
 
+### Switchboard
+
+The switchboard is an optional, authenticated web dashboard for the lab. It
+reuses the same health and VM operations as the CLI and is available only on
+the laptop's loopback interface.
+
+1. Complete the lab startup in this section and confirm `uv run lab status`
+   reports a reachable outer VM.
+2. From the **repository root on the laptop**, start the server:
+
+```sh
+uv run lab web
+```
+
+3. Keep that terminal open while the switchboard is running. On startup, the
+   command prints the dashboard URL and credentials. The username is `lab`;
+   retrieve the password in another terminal with:
+
+```sh
+cat state/secrets/web_password
+```
+
+4. Open `http://127.0.0.1:8765/login`, enter those credentials, and leave the
+   terminal running. Press `Ctrl+C` in the terminal to stop the switchboard.
+
+The password is generated once and stored with owner-only permissions in
+`state/secrets/web_password`. The browser session expires after 12 hours.
+Do not share the password or commit `state/`; it is intentionally gitignored.
+
+The dashboard shows outer-VM and cluster health, VM status/IP/import state,
+and each configured segment. It can start, stop, and restart managed VMs,
+copy an SSH command, and open an RDP tunnel for an RDP-configured running
+desktop. RDP and SSH actions require the VM to be running and reachable.
+Start/Stop controls are disabled when the VM is already running/stopped.
+After opening RDP, the dashboard shows and allows copying the FreeRDP command:
+
+```sh
+xfreerdp3 /v:127.0.0.1:<port> /u:<desktop-user> /d: /cert:tofu /bpp:32
+```
+
+The switchboard Settings menu shows username `lab`. It can reset the
+switchboard password under the **Settings** menu so it does not
+consume space on the main dashboard. The reset requires at least 12 characters
+and signs the browser out so the new password can be used immediately.
+
+Each RDP-configured running VM also has a **Set RDP password** button. The
+dashboard shows the VM-specific RDP username (normally `desktop`) and sets
+that account password directly inside the guest. The password is sent over the
+existing key-authenticated SSH connection and is not written to the audit log
+command line.
+Microsegmentation policy authoring and live policy testing are planned; the
+current segment cards are an overview, not policy controls.
+
 ### 2. List guest VMs
 
 ```sh
@@ -294,7 +347,7 @@ open its loopback tunnel:
 ```sh
 uv run lab vm set-password ubuntu-desktop
 uv run lab rdp ubuntu-desktop
-xfreerdp /v:127.0.0.1:13390 /u:desktop /d: /cert:tofu /dynamic-resolution
+xfreerdp3 /v:127.0.0.1:13390 /u:desktop /d: /cert:tofu /bpp:32
 ```
 
 For this desktop, FreeRDP 2.11.5 (`xfreerdp`, from `freerdp2-x11` on Ubuntu)
@@ -330,7 +383,7 @@ The command prints the local port and user for each tunnel. For the `desk-01`
 settings in [lab.yaml](lab.yaml), connect from the laptop with FreeRDP:
 
 ```sh
-xfreerdp3 /v:127.0.0.1:13389 /u:desktop /d: /cert:tofu /dynamic-resolution
+xfreerdp3 /v:127.0.0.1:13389 /u:desktop /d: /cert:tofu /bpp:32
 ```
 
 Use the printed port and user for other desktops. `--all` reports stopped or
@@ -346,7 +399,8 @@ only to the laptop's loopback interface and must be reopened after a restart.
 - [ ] Phase 2 — VM lifecycle and SSH implemented; Ubuntu desktop and RDP
       tunnels need end-to-end validation
 - [ ] Phase 3 — microsegmentation: NetworkPolicy test harness on guest traffic
-- [ ] Phase 4 — switchboard: web UI for status and tasks, reusing the same core
+- [x] Phase 4 — switchboard core: authenticated loopback web UI for health,
+      inventory, VM actions and RDP/SSH access
 
 See [STATUS.md](STATUS.md) for the latest implementation checkpoint and resume
 steps, [requirements/00-vision.md](requirements/00-vision.md) for scope and

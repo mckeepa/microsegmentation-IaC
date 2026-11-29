@@ -65,6 +65,18 @@ def test_status_installs_only_on_request(status_cluster: Mock) -> None:
     )
 
 
+def test_status_failure_names_uv_command(
+    status_cluster: Mock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status_cluster._check.side_effect = lambda _command, description: (
+        description != "status: K3s service"
+    )
+    assert cluster_module.status(OUTER) == 1
+    output = capsys.readouterr().out
+    assert "uv run lab provision" in output
+    assert "`lab provision`" not in output
+
+
 def test_missing_optional_tools_warns_without_failing_lab(
     status_cluster: Mock, capsys: pytest.CaptureFixture[str]
 ) -> None:

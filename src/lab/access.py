@@ -246,3 +246,191 @@ def set_desktop_password(cluster: Cluster, vm: VMDef) -> int:
         check=False,
     )
     return result.returncode
+
+
+def set_desktop_password_noninteractive(cluster: Cluster, vm: VMDef, password: str) -> int:
+    """Set an RDP account password without exposing it in the audit log command."""
+    if vm.rdp is None:
+        raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
+    if "\n" in password or "\r" in password or ":" in password:
+        raise ProvisionError("password must not contain a newline or colon")
+    guest_ip, guest_user = _guest_address(cluster, vm.name, vm=vm)
+    ssh = guest_ssh_command(cluster.vm, cluster.ip, vm.name, guest_ip, guest_user)
+    result = run(
+        [
+            *ssh[:-1],
+            "-o",
+            "BatchMode=yes",
+            ssh[-1],
+            "sudo",
+            "-n",
+            "chpasswd",
+        ],
+        description=f"set RDP password for {vm.name}",
+        check=False,
+        capture=True,
+        input_text=f"{vm.rdp.user}:{password}\n",
+        timeout=30,
+    )
+    if result.returncode != 0:
+        raise ProvisionError(f"{vm.name}: failed to set RDP password (exit {result.returncode})")
+    return result.returncode
+
+
+def fix_desktop_rdp(cluster: Cluster, vm: VMDef) -> int:
+    """Reset stale desktop sessions and restore the RDP window-manager configuration."""
+    if vm.rdp is None:
+        raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
+    guest_ip, guest_user = _guest_address(cluster, vm.name, vm=vm)
+    ssh = guest_ssh_command(cluster.vm, cluster.ip, vm.name, guest_ip, guest_user)
+    blueprint = load_blueprint(vm.blueprint)
+    script = (
+        "set -eu\n"
+        "sudo -n loginctl terminate-user desktop 2>/dev/null || true\n"
+        "sudo -n systemctl restart xrdp-sesman xrdp\n"
+        "sudo -n systemctl is-active --quiet xrdp\n"
+        "sudo -n systemctl is-active --quiet xrdp-sesman\n"
+    )
+    if blueprint.os == "ubuntu-24.04":
+        script += (
+            "if test -f /etc/gdm3/custom.conf; then\n"
+            "  sudo -n sed -i 's/^#\\\\?WaylandEnable=.*/WaylandEnable=false/' "
+            "/etc/gdm3/custom.conf\n"
+            "fi\n"
+            "printf '%s\\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' "
+            "'unset XDG_RUNTIME_DIR' 'export GNOME_SHELL_SESSION_MODE=ubuntu' "
+            "'export XDG_CURRENT_DESKTOP=ubuntu:GNOME' "
+            "'exec dbus-run-session -- gnome-session --session=ubuntu' "
+            "| sudo -n tee /etc/xrdp/startwm.sh >/dev/null\n"
+            "sudo -n chmod 0755 /etc/xrdp/startwm.sh\n"
+            "sudo -n loginctl terminate-user desktop 2>/dev/null || true\n"
+            "sudo -n systemctl restart gdm3 xrdp-sesman xrdp\n"
+        )
+    result = run(
+        [
+            *ssh[:-1],
+            "-o",
+            "BatchMode=yes",
+            ssh[-1],
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            shlex.quote(script),
+        ],
+        description=f"fix RDP desktop session for {vm.name}",
+        check=False,
+        capture=False,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise ProvisionError(f"{vm.name}: RDP troubleshooting fix failed")
+    return result.returncode
+
+
+def restart_desktop_rdp_services(cluster: Cluster, vm: VMDef) -> int:
+    if vm.rdp is None:
+        raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
+    guest_ip, guest_user = _guest_address(cluster, vm.name, vm=vm)
+    ssh = guest_ssh_command(cluster.vm, cluster.ip, vm.name, guest_ip, guest_user)
+    script = "sudo -n systemctl restart xrdp-sesman xrdp\n"
+    script += "sudo -n systemctl is-active --quiet xrdp\n"
+    script += "sudo -n systemctl is-active --quiet xrdp-sesman\n"
+    result = run(
+        [
+            *ssh[:-1],
+            "-o",
+            "BatchMode=yes",
+            ssh[-1],
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            shlex.quote(script),
+        ],
+        description=f"restart RDP services for {vm.name}",
+        check=False,
+        capture=False,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise ProvisionError(f"{vm.name}: failed to restart RDP services")
+    return result.returncode
+
+
+def terminate_desktop_sessions(cluster: Cluster, vm: VMDef) -> int:
+    if vm.rdp is None:
+        raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
+    guest_ip, guest_user = _guest_address(cluster, vm.name, vm=vm)
+    ssh = guest_ssh_command(cluster.vm, cluster.ip, vm.name, guest_ip, guest_user)
+    script = f"sudo -n loginctl terminate-user {shlex.quote(vm.rdp.user)} 2>/dev/null || true\n"
+    result = run(
+        [
+            *ssh[:-1],
+            "-o",
+            "BatchMode=yes",
+            ssh[-1],
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            shlex.quote(script),
+        ],
+        description=f"terminate RDP desktop sessions for {vm.name}",
+        check=False,
+        capture=False,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise ProvisionError(f"{vm.name}: failed to terminate desktop sessions")
+    return result.returncode
+
+
+def install_xfce_rdp_fallback(cluster: Cluster, vm: VMDef) -> int:
+    """Install XFCE and make it the xrdp-only fallback session."""
+    if vm.rdp is None:
+        raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
+    blueprint = load_blueprint(vm.blueprint)
+    if not blueprint.os.startswith("ubuntu"):
+        raise ProvisionError(f"{vm.name}: XFCE fallback is currently implemented for Ubuntu")
+    guest_ip, guest_user = _guest_address(cluster, vm.name, vm=vm)
+    ssh = guest_ssh_command(cluster.vm, cluster.ip, vm.name, guest_ip, guest_user)
+    script = (
+        "set -eu\n"
+        "export DEBIAN_FRONTEND=noninteractive\n"
+        "sudo -n apt-get update\n"
+        "sudo -n apt-get install -y --no-install-recommends "
+        "xfce4 xfce4-goodies dbus-x11\n"
+        "sudo -n loginctl terminate-user desktop 2>/dev/null || true\n"
+        "printf '%s\\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' "
+        "'unset XDG_RUNTIME_DIR' 'exec dbus-run-session -- startxfce4' "
+        "| sudo -n tee /etc/xrdp/startwm.sh >/dev/null\n"
+        "sudo -n chmod 0755 /etc/xrdp/startwm.sh\n"
+        "printf '%s\\n' 'startxfce4' "
+        "| sudo -n tee /home/desktop/.xsession >/dev/null\n"
+        "sudo -n chown desktop:desktop /home/desktop/.xsession\n"
+        "sudo -n chmod 0644 /home/desktop/.xsession\n"
+        "sudo -n systemctl restart xrdp-sesman xrdp\n"
+        "sudo -n systemctl is-active --quiet xrdp\n"
+        "sudo -n systemctl is-active --quiet xrdp-sesman\n"
+    )
+    result = run(
+        [
+            *ssh[:-1],
+            "-o",
+            "BatchMode=yes",
+            ssh[-1],
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            shlex.quote(script),
+        ],
+        description=f"install XFCE RDP fallback for {vm.name}",
+        check=False,
+        capture=False,
+        timeout=900,
+    )
+    if result.returncode != 0:
+        raise ProvisionError(f"{vm.name}: failed to install XFCE RDP fallback")
+    return result.returncode

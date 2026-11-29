@@ -214,6 +214,28 @@ def provision_cluster(vm: OuterVM) -> None:
     typer.echo("Cluster ready: K3s + Cilium + KubeVirt + CDI all deployed.")
 
 
+def cluster_health(cluster: Cluster) -> list[dict[str, object]]:
+    """Return the same cluster checks used by CLI and switchboard."""
+    checks = [
+        ("K3s service", "systemctl is-active --quiet k3s"),
+        ("node Ready", f"{KUBECTL} wait node --all --for=condition=Ready --timeout=5s"),
+        ("Cilium agent", f"{KUBECTL} -n kube-system rollout status ds/cilium --timeout=5s"),
+        (
+            "KubeVirt Deployed",
+            f"{KUBECTL} -n kubevirt get kubevirt kubevirt -o jsonpath='{{.status.phase}}'"
+            " | grep -q Deployed",
+        ),
+        (
+            "CDI Deployed",
+            f"{KUBECTL} get cdi cdi -o jsonpath='{{.status.phase}}' | grep -q Deployed",
+        ),
+    ]
+    return [
+        {"name": label, "ok": cluster._check(command, f"status: {label}")}
+        for label, command in checks
+    ]
+
+
 # Pods not Running/Completed with full ready counts, as "namespace/name" lines.
 UNHEALTHY_PODS_COMMAND = (
     f"{KUBECTL} get pods -A --no-headers 2>/dev/null | "
@@ -228,7 +250,7 @@ def up(vm: OuterVM, start_vm: bool = False) -> int:
 
     if not domain_exists(vm.name):
         typer.secho(f"Error: VM {vm.name} does not exist.", err=True, fg=typer.colors.RED)
-        typer.echo("NEXT: run `lab provision` to create it.")
+        typer.echo("NEXT: run `uv run lab provision` to create it.")
         return 1
     assert_managed(vm)
     state = domain_state(vm.name)
@@ -278,7 +300,7 @@ def status(vm: OuterVM, install_image_tools: bool = False) -> int:
     typer.echo(f"Outer VM {vm.name}:")
     if not domain_exists(vm.name):
         line(False, "domain exists")
-        typer.echo("NEXT: run `lab provision` to create the outer VM.")
+        typer.echo("NEXT: run `uv run lab provision` to create the outer VM.")
         return 1
     if domain_title(vm.name) != vm.managed_title:
         line(False, "ownership marker", "domain exists but is not managed by this project")
@@ -289,7 +311,7 @@ def status(vm: OuterVM, install_image_tools: bool = False) -> int:
         return 1
     ip = discover_ip(vm.name)
     if not line(bool(ip), "DHCP lease", ip or "none"):
-        typer.echo("NEXT: wait for boot, then rerun `lab status`.")
+        typer.echo("NEXT: wait for boot, then rerun `uv run lab status`.")
         return 1
 
     cluster = Cluster(vm, ip=ip)
@@ -311,25 +333,14 @@ def status(vm: OuterVM, install_image_tools: bool = False) -> int:
             timeout=1800,
         )
     typer.echo("Cluster:")
-    checks = [
-        ("K3s service", "systemctl is-active --quiet k3s"),
-        ("node Ready", f"{KUBECTL} wait node --all --for=condition=Ready --timeout=5s"),
-        ("Cilium agent", f"{KUBECTL} -n kube-system rollout status ds/cilium --timeout=5s"),
-        (
-            "KubeVirt Deployed",
-            f"{KUBECTL} -n kubevirt get kubevirt kubevirt -o jsonpath='{{.status.phase}}'"
-            " | grep -q Deployed",
-        ),
-        (
-            "CDI Deployed",
-            f"{KUBECTL} get cdi cdi -o jsonpath='{{.status.phase}}' | grep -q Deployed",
-        ),
-    ]
+    health = cluster_health(cluster)
     failed = [
-        label for label, cmd in checks if not line(cluster._check(cmd, f"status: {label}"), label)
+        str(check["name"]) for check in health if not line(bool(check["ok"]), str(check["name"]))
     ]
     if failed:
-        typer.echo(f"NEXT: rerun `lab provision` to repair: {', '.join(failed)} not healthy.")
+        typer.echo(
+            f"NEXT: rerun `uv run lab provision` to repair: {', '.join(failed)} not healthy."
+        )
         return 1
     typer.echo("Image builder:")
     typer.echo("  [TODO] local image registry not implemented")
@@ -342,12 +353,16 @@ def status(vm: OuterVM, install_image_tools: bool = False) -> int:
     kvm_ready = cluster._check("sudo -n test -r /dev/kvm", "check nested KVM for image builder")
     if not tools_ready:
         typer.echo("  [WARN] disk-building tools unavailable (optional)")
-        typer.echo("NEXT: run `lab status --install-image-tools` to install the image tools.")
+        typer.echo(
+            "NEXT: run `uv run lab status --install-image-tools` to install the image tools."
+        )
         return int(install_image_tools)
     if not kvm_ready:
         typer.echo("  [WARN] nested KVM unavailable for the image builder (optional)")
         typer.echo("NEXT: enable nested KVM for the outer VM before building images.")
         return int(install_image_tools)
     line(True, "disk-building tools and nested KVM")
-    typer.echo("NEXT: lab is healthy. Define VMs in lab.yaml and run `lab vm apply` (phase 2).")
+    typer.echo(
+        "NEXT: lab is healthy. Define VMs in lab.yaml and run `uv run lab vm apply` (phase 2)."
+    )
     return 0
