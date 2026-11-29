@@ -20,7 +20,7 @@ app = typer.Typer(
         "  uv run lab vm list                 List VMs\n"
         "  uv run lab rdp desk-01             Start one RDP loopback\n"
         "  uv run lab rdp --all               Start all configured RDP loopbacks\n"
-        "  xfreerdp3 /v:127.0.0.1:13389 /u:desktop /d: /cert:tofu /dynamic-resolution\n\n"
+        "  xfreerdp3 /v:127.0.0.1:13389 /u:desktop /d: /cert:tofu /bpp:32\n\n"
         "RDP tunnels require running, configured desktop VMs. "
         "Use the printed port and desktop username to connect."
     ),
@@ -106,7 +106,9 @@ def provision(
         typer.secho(f"Error: {error}", err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from None
     if not dry_run:
-        typer.echo("NEXT: run `lab status` to verify, then define VMs in lab.yaml (phase 2).")
+        typer.echo(
+            "NEXT: run `uv run lab status` to verify, then define VMs in lab.yaml (phase 2)."
+        )
 
 
 @app.command()
@@ -175,7 +177,64 @@ def rdp(
 @app.command()
 def web() -> None:
     """Run the local switchboard web UI (FR-5)."""
-    _todo(4)
+    from lab.webui import run_web
+
+    raise typer.Exit(run_web())
+
+
+@image_app.command("fetch")
+def image_fetch(blueprint_name: str) -> None:
+    """Download and checksum-verify a blueprint's guest image."""
+    from lab.images import fetch_image
+    from lab.vms import load_blueprint
+
+    with _vm_errors():
+        blueprint = load_blueprint(blueprint_name)
+        fetch_image(blueprint.image_url, blueprint.image_sha256)
+
+
+@image_app.command("build-base")
+def image_build_base(blueprint_name: str) -> None:
+    """Build an experimental Ubuntu server base disk in the outer VM."""
+    from lab.image_builder import build
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        build(cluster, load_blueprint(blueprint_name), patch=False)
+
+
+@image_app.command("patch")
+def image_patch(blueprint_name: str) -> None:
+    """Build an experimental patched disk from the local base image."""
+    from lab.image_builder import build
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        build(cluster, load_blueprint(blueprint_name), patch=True)
+
+
+@image_app.command("list")
+def image_list(blueprint_name: str) -> None:
+    """List experimental local disk-image versions."""
+    from lab.image_builder import list_images
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        list_images(cluster, load_blueprint(blueprint_name))
+
+
+@image_app.command("verify")
+def image_verify(blueprint_name: str, version: Annotated[str, typer.Argument()] = "latest") -> None:
+    """Verify a local image checksum and manifest (default: latest)."""
+    from lab.image_builder import verify_image
+    from lab.vms import load_blueprint
+
+    _, cluster = _connect()
+    with _vm_errors():
+        verify_image(cluster, load_blueprint(blueprint_name), version)
 
 
 @image_app.command("fetch")

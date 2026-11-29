@@ -26,10 +26,12 @@ def test_help_shows_vm_and_rdp_examples() -> None:
     assert "xfreerdp3 /v:127.0.0.1:13389 /u:desktop" in result.output
 
 
-def test_unimplemented_command_names_its_phase() -> None:
-    result = runner.invoke(app, ["web"])
-    assert result.exit_code == NOT_IMPLEMENTED_EXIT_CODE
-    assert "phase 4" in result.output
+def test_web_switchboard_starts() -> None:
+    from lab import webui
+
+    with patch.object(webui, "run_web", return_value=0):
+        result = runner.invoke(app, ["web"])
+    assert result.exit_code == 0
 
 
 def test_rdp_rejects_missing_or_conflicting_selection() -> None:

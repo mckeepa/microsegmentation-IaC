@@ -78,6 +78,117 @@ def test_existing_control_socket_failure_is_not_treated_as_success(
         access.open_rdp_tunnel(cluster, desktop("desk", 13389), "10.0.0.1")
 
 
+def test_noninteractive_password_stdin_does_not_include_secret_in_argv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    monkeypatch.setattr(
+        access,
+        "_guest_address",
+        lambda *_args, **_kwargs: ("10.0.0.10", "labadmin"),
+    )
+    execute = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(access, "run", execute)
+
+    assert (
+        access.set_desktop_password_noninteractive(
+            cluster, desktop("desk", 13389), "strong-password"
+        )
+        == 0
+    )
+    argv = execute.call_args.args[0]
+    assert "chpasswd" in argv
+    assert "strong-password" not in argv
+    assert execute.call_args.kwargs["input_text"] == "desktop:strong-password\n"
+
+
+def test_fix_desktop_rdp_restarts_xrdp_and_clears_stale_sessions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    monkeypatch.setattr(
+        access,
+        "_guest_address",
+        lambda *_args, **_kwargs: ("10.0.0.10", "labadmin"),
+    )
+    execute = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(access, "run", execute)
+
+    assert access.fix_desktop_rdp(cluster, desktop("desk", 13389)) == 0
+    script = execute.call_args.args[0][-1]
+    assert "systemctl restart xrdp-sesman xrdp" in script
+    assert "terminate-user desktop" in script
+
+
+@pytest.mark.parametrize("operation", ["restart", "terminate"])
+def test_rdp_admin_task_uses_guest_ssh_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, operation: str
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    monkeypatch.setattr(
+        access,
+        "_guest_address",
+        lambda *_args, **_kwargs: ("10.0.0.10", "labadmin"),
+    )
+    execute = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(access, "run", execute)
+    vm = desktop("desk", 13389)
+
+    if operation == "restart":
+        access.restart_desktop_rdp_services(cluster, vm)
+    else:
+        access.terminate_desktop_sessions(cluster, vm)
+
+    argv = execute.call_args.args[0]
+    assert any("labadmin@10.0.0.10" in arg for arg in argv)
+    assert not any("desktop@10.0.0.10" in arg for arg in argv)
+
+
+def test_install_xfce_rdp_fallback_configures_start_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    monkeypatch.setattr(
+        access,
+        "_guest_address",
+        lambda *_args, **_kwargs: ("10.0.0.10", "labadmin"),
+    )
+    execute = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(access, "run", execute)
+    vm = VMDef(
+        name="ubuntu-desktop",
+        blueprint="ubuntu-desktop",
+        size=Size(vcpus=4, memory_gib=8, disk_gib=40),
+        segment="mgmt",
+        ports=(22,),
+        run=True,
+        rdp=RDPConfig(local_port=13390, user="desktop"),
+    )
+
+    assert access.install_xfce_rdp_fallback(cluster, vm) == 0
+    script = execute.call_args.args[0][-1]
+    assert "apt-get install" in script
+    assert "xfce4" in script
+    assert "startxfce4" in script
+    assert "/etc/xrdp/startwm.sh" in script
+
+
 def test_rdp_duplicate_ports_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "lab.yaml"
     path.write_text(

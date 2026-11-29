@@ -48,6 +48,11 @@
 
 ## Switchboard requirement — 2026-11-25
 
+- **Implemented core (FR-5.1–5.3):** `lab web` starts an authenticated,
+  loopback-only switchboard using the existing VM and cluster Python modules.
+  It shows lab health, VM inventory, import state, SSH commands, RDP tunnels,
+  and start/stop/restart actions. Segment cards provide the microsegmentation
+  dashboard scaffold; policy authoring remains pending.
 - **Pending (FR-5.4):** Show each VM's image import phase and percentage during
   provisioning, plus progress for other long-running tasks where available.
   Show the state when a percentage is unavailable, and distinguish image
@@ -83,9 +88,9 @@ If anything fails, `lab status` ends with a `NEXT:` hint.
 | --- | --- |
 | 0 — requirements/design | Done ([requirements/](requirements/), [design/](design/)) |
 | 1 — foundation | **Done and verified**: `lab provision` (outer VM + K3s v1.36.5+k3s1 + Cilium 1.20.4 + KubeVirt v1.9.1 + CDI v1.66.1), `lab status`, `lab up` (verified with a real outer-VM restart) |
-| 2 — VM lifecycle | **Core done and verified**: blueprints (`ubuntu-server`, `rocky-server`), `lab vm apply/list/start/stop/restart/delete`, `lab ssh <vm>` (jump via outer VM). Verified: `lab ssh web-01 -- hostname` → `web-01`; `lab ssh db-01` → Rocky 10.2. **Remaining**: `rocky-desktop` blueprint, `lab rdp`, `lab vm console`, `lab vm set-password` |
+| 2 — VM lifecycle | **Core done and verified**: blueprints (`ubuntu-server`, `rocky-server`), `lab vm apply/list/start/stop/restart/delete`, `lab ssh <vm>` (jump via outer VM). Verified: `lab ssh web-01 -- hostname` → `web-01`; `lab ssh db-01` → Rocky 10.2. **Remaining**: desktop/RDP end-to-end verification, `lab vm console`, image registry and version selection |
 | 3 — microsegmentation | Not started. First task: the phase gate — prove Cilium enforces NetworkPolicy on guest traffic (FR-4.2) |
-| 4 — switchboard web UI | Not started |
+| 4 — switchboard web UI | **Core implemented**: authenticated loopback-only `lab web`, VM health/inventory, start/stop/restart, RDP and SSH actions, and a segment dashboard scaffold; image-import percentages and live policy controls remain pending |
 
 ## Live state at shutdown
 
@@ -105,7 +110,7 @@ If anything fails, `lab status` ends with a `NEXT:` hint.
 2. Phase-3 gate: apply a deny policy between segments and prove allowed/denied
    flows with real guest traffic (`lab policy apply/test`, FR-4).
 3. `lab vm console` (needs virtctl on the host or via outer VM).
-4. Switchboard (`lab web`, FR-5) reusing the same Python core.
+4. Switchboard policy controls and live import percentages (`lab web`, FR-5).
 
 ## Notes and gotchas discovered this session (already fixed in code)
 
