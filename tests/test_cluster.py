@@ -1,5 +1,7 @@
 """Cluster install tests for the pure command builders."""
 
+import json
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -35,6 +37,67 @@ def test_kubeconfig_rewritten_to_vm_address() -> None:
     assert rewrite_kubeconfig(original, "192.168.122.57") == (
         "server: https://192.168.122.57:6443\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("items", "ready"),
+    [
+        ([], False),
+        ([{"endpoints": []}], False),
+        ([{"endpoints": [{"addresses": ["10.42.0.1"], "conditions": {"ready": False}}]}], False),
+        ([{"endpoints": [{"addresses": ["10.42.0.1"]}]}], False),
+        ([{"endpoints": [{"addresses": [], "conditions": {"ready": True}}]}], False),
+        (
+            [
+                {
+                    "endpoints": [
+                        {
+                            "addresses": ["10.42.0.1"],
+                            "conditions": {"ready": True, "terminating": True},
+                        }
+                    ]
+                }
+            ],
+            False,
+        ),
+        ([{"endpoints": [{"addresses": ["10.42.0.1"], "conditions": {"ready": True}}]}], True),
+    ],
+)
+def test_kubevirt_api_requires_ready_endpoints(
+    monkeypatch: pytest.MonkeyPatch, items: list[dict[str, object]], ready: bool
+) -> None:
+    cluster = cluster_module.Cluster(OUTER, ip="192.0.2.1")
+    monkeypatch.setattr(cluster, "_check", Mock(return_value=True))
+    probe = Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps({"items": items})))
+    monkeypatch.setattr(cluster, "rsh", probe)
+    assert cluster.kubevirt_api_ready() is ready
+    assert "kubernetes.io/service-name=virt-api" in probe.call_args.args[0]
+
+
+def test_kubevirt_api_probe_failures_are_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = cluster_module.Cluster(OUTER, ip="192.0.2.1")
+    deployment = Mock(return_value=False)
+    endpoints = Mock(return_value=subprocess.CompletedProcess([], 1, ""))
+    monkeypatch.setattr(cluster, "_check", deployment)
+    monkeypatch.setattr(cluster, "rsh", endpoints)
+    assert not cluster.kubevirt_api_ready()
+    endpoints.assert_not_called()
+    deployment.return_value = True
+    assert not cluster.kubevirt_api_ready()
+
+
+def test_kubevirt_install_waits_even_when_phase_is_deployed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cluster = cluster_module.Cluster(OUTER, ip="192.0.2.1")
+    monkeypatch.setattr(
+        cluster, "rsh", Mock(return_value=subprocess.CompletedProcess([], 0, "Deployed"))
+    )
+    ready = Mock(side_effect=[False, True])
+    monkeypatch.setattr(cluster, "kubevirt_api_ready", ready)
+    monkeypatch.setattr(cluster_module.time, "sleep", Mock())
+    cluster.install_kubevirt()
+    assert ready.call_count == 2
 
 
 @pytest.fixture
@@ -75,6 +138,16 @@ def test_status_failure_names_uv_command(
     output = capsys.readouterr().out
     assert "uv run lab provision" in output
     assert "`lab provision`" not in output
+
+
+def test_status_fails_when_deployed_kubevirt_has_no_webhook(
+    status_cluster: Mock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status_cluster.kubevirt_api_ready.return_value = False
+    assert cluster_module.status(OUTER) == 1
+    output = capsys.readouterr().out
+    assert "[OK ] KubeVirt Deployed" in output
+    assert "[FAIL] KubeVirt API/webhook" in output
 
 
 def test_missing_optional_tools_warns_without_failing_lab(

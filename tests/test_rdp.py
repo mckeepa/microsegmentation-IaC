@@ -9,6 +9,7 @@ import pytest
 from lab import access
 from lab.config import ConfigError, RDPConfig, Size, VMDef, load_config
 from lab.host import ProvisionError
+from lab.run import CommandError
 
 
 def desktop(name: str, port: int) -> VMDef:
@@ -58,6 +59,69 @@ def test_tunnel_uses_guest_loopback_and_requested_local_port(
     assert "127.0.0.1:13389:127.0.0.1:3389" in argv
     assert "-f" in argv
     assert "ExitOnForwardFailure=yes" in argv
+
+
+def test_rdp_waits_for_ssh_then_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 255, "", "Connection closed by UNKNOWN port 65535"),
+            subprocess.CompletedProcess([], 1, "", "Connection refused"),
+            subprocess.CompletedProcess([], 0, "", ""),
+        ]
+    )
+    monkeypatch.setattr(access, "run", execute)
+    monkeypatch.setattr(access.time, "sleep", Mock())
+    access._wait_for_rdp(["ssh", "labadmin@10.0.0.1"], "desk")
+    assert execute.call_count == 3
+    probe = execute.call_args.args[0]
+    assert "BatchMode=yes" in probe
+    assert probe[-1] == "timeout 2 bash -c '</dev/tcp/127.0.0.1/3389'"
+
+
+def test_rdp_readiness_timeout_does_not_open_tunnel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    now = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(access.time, "monotonic", lambda: now)
+    monkeypatch.setattr(access.time, "sleep", sleep)
+    execute = Mock(return_value=subprocess.CompletedProcess([], 255, "", "Connection refused"))
+    monkeypatch.setattr(access, "run", execute)
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    with pytest.raises(ProvisionError, match="desktop not ready after 30s.*Connection refused"):
+        access.open_rdp_tunnel(cluster, desktop("desk", 13389), "10.0.0.1")
+    assert now == 30
+    assert all("-L" not in call.args[0] for call in execute.call_args_list)
+    assert all(0 < call.kwargs["timeout"] <= 30 for call in execute.call_args_list)
+
+
+def test_rdp_tunnel_failure_preserves_ssh_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path))
+    cluster = Mock()
+    cluster.ip = "192.0.2.1"
+    cluster.vm.name = "outer"
+    cluster.vm.user = "labadmin"
+    execute = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, "", ""),
+            CommandError("open RDP tunnel failed (exit 255): bind: Address already in use"),
+        ]
+    )
+    monkeypatch.setattr(access, "run", execute)
+    with pytest.raises(CommandError, match="Address already in use"):
+        access.open_rdp_tunnel(cluster, desktop("desk", 13389), "10.0.0.1")
+    assert execute.call_args.kwargs["capture"] is False
+    assert execute.call_args.kwargs["stderr_file"] is not None
 
 
 def test_existing_control_socket_failure_is_not_treated_as_success(

@@ -25,6 +25,7 @@
       <menu>
         <h3>Switchboard account</h3>
         <p>Username: <strong id="account-user">lab</strong></p>
+        <p id="account-refresh-error" class="bad" role="status"></p>
         <form id="password-form">
           <label for="new-password">Set switchboard password</label>
           <input id="new-password" name="password" type="password" minlength="12" required>
@@ -34,31 +35,137 @@
     </details>
   </span>
 </header>
+<div class="page-layout">
+<nav class="sidebar" aria-label="Lab sections">
+  <a href="#virtual-machines" aria-current="page">Virtual machines</a>
+  <a href="#microsegmentation">Microsegmentation</a>
+  <a href="#blueprints">Blueprints</a>
+  <a href="#host-resources">Hosting VM resources</a>
+  <a href="#health-checks">Health Checks
+    <span id="health-nav-status" class="health-status" data-state="unknown"
+      role="status" aria-live="polite" aria-atomic="true"
+      title="Waiting for health checks.">Checking</span>
+  </a>
+</nav>
 <main>
-  <section>
-    <h2>Virtual machines</h2>
+  <section id="virtual-machines" data-page aria-labelledby="virtual-machines-title">
+    <h2 id="virtual-machines-title">Virtual machines</h2>
+    <p class="muted">Saved VM definitions and live KubeVirt status, including VMs not yet deployed.
+      Edit changes the saved definition only. Apply saved VM separately to deploy or update it.</p>
+    <div class="section-toolbar">
+      <button id="definition-new" class="add-button" type="button" disabled><span aria-hidden="true">+</span> Add VM from blueprint</button>
+      <button id="definition-reload" type="button">Reload VM definitions</button>
+    </div>
+    <p id="definition-create-hint" class="muted"></p>
     <div id="feedback" class="muted">No recent action.</div>
-    <table>
+    <p id="vms-refresh-error" class="bad" role="status"></p>
+    <table aria-label="Saved and deployed virtual machines">
       <thead>
         <tr>
-          <th>Name</th><th>Segment</th><th>Status</th><th>IP</th>
+          <th>Name</th><th>Segment</th><th>Live status</th><th>Desired state</th><th>IP</th>
           <th>Blueprint</th><th>Distro</th><th>Desktop</th>
-          <th>RDP username</th><th>Import</th><th>Actions</th>
+          <th>RDP username</th><th>Import</th><th>Saved resources</th><th>Actions</th>
         </tr>
       </thead>
-      <tbody id="vms"><tr><td colspan="10">Loading...</td></tr></tbody>
+      <tbody id="vms"><tr><td colspan="12">No VM data loaded yet.</td></tr></tbody>
     </table>
     <div id="rdp-command"></div>
   </section>
-  <section>
-    <h2>Lab health</h2><div id="health">Loading...</div>
+  <section id="health-checks" data-page aria-labelledby="health-checks-title" hidden>
+    <h2 id="health-checks-title">Health Checks</h2>
+    <p id="health-refresh-error" class="bad" role="status"></p>
+    <div id="health">No health data loaded yet.</div>
   </section>
-  <section>
-    <h2>Microsegmentation</h2>
+  <section id="microsegmentation" data-page aria-labelledby="microsegmentation-title" hidden>
+    <h2 id="microsegmentation-title">Microsegmentation</h2>
     <div id="segments"></div>
     <p class="muted">Policy authoring and guest-flow testing are the next implementation phase.</p>
   </section>
+  <section id="blueprints" data-page aria-labelledby="blueprints-title" hidden>
+    <h2 id="blueprints-title">Blueprints</h2>
+    <p class="muted">Edit image details and cloud-init. Templates can execute commands as root.
+      Changes do not update existing guest disks or rerun cloud-init.</p>
+    <div class="section-toolbar">
+      <button id="blueprint-new" class="add-button" type="button" disabled><span aria-hidden="true">+</span> Add blueprint</button>
+      <button id="configuration-reload" type="button">Reload blueprints</button>
+    </div>
+    <div class="configuration-table">
+      <table aria-label="Existing blueprints">
+        <thead><tr><th>Name</th><th>OS</th><th>SSH user</th><th>Image URL</th><th>Actions</th></tr></thead>
+        <tbody id="blueprint-rows"><tr><td colspan="5">No blueprint data loaded yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+  <section id="host-resources" data-page aria-labelledby="host-resources-title" hidden>
+    <h2 id="host-resources-title">Hosting VM resources</h2>
+    <p>Back up the host VM and its guest disks before resizing. Resizing requires the
+      host VM to be shut down; this stops the cluster and its guests. Disk shrinking
+      and snapshots are not supported. Disk growth is not usable until the root
+      filesystem is expanded after restarting.</p>
+    <p id="host-status" class="muted">Loading host resources...</p>
+    <button id="host-refresh" type="button">Refresh host status</button>
+    <button id="host-shutdown" type="button">Request host shutdown</button>
+    <button id="host-start" type="button">Start host</button>
+    <form id="host-resize-form" class="editor-form">
+      <label>Memory (GiB) <input id="host-memory" type="number" min="1" required></label>
+      <label>Disk (GiB; grow only) <input id="host-disk" type="number" min="1" required></label>
+      <div class="wide"><button type="submit">Resize stopped host</button></div>
+    </form>
+    <p>After starting the host and waiting for SSH, expand the Ubuntu LVM/ext4 root
+      filesystem. Unsupported disk layouts are refused.</p>
+    <button id="host-expand" type="button">Expand host root filesystem</button>
+  </section>
 </main>
+</div>
+<dialog id="blueprint-editor" class="editor-panel" aria-labelledby="blueprint-editor-title">
+  <div class="editor-heading">
+    <h2 id="blueprint-editor-title">Add blueprint</h2>
+    <button id="blueprint-close" type="button" aria-label="Close blueprint editor">Close</button>
+  </div>
+  <p id="blueprint-feedback" role="status" aria-live="polite"></p>
+  <p class="muted">Template fields: {hostname}, {user}, {ssh_public_key}.
+    Double literal braces as {{ and }}. The image checksum is recorded, but CDI
+    does not currently verify it during import.</p>
+  <form id="blueprint-form" class="editor-form">
+    <label>Name <input id="blueprint-name" required pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxlength="63"></label>
+    <label>Image URL <input id="blueprint-url" type="url" required></label>
+    <label>Image SHA-256 <input id="blueprint-sha" required pattern="[a-fA-F0-9]{64}"></label>
+    <label>OS identifier <input id="blueprint-os" required></label>
+    <label>Guest SSH user <input id="blueprint-user" required></label>
+    <label class="wide">Cloud-init user-data template
+      <textarea id="blueprint-template" rows="16" spellcheck="false" required></textarea>
+    </label>
+    <div class="wide">
+      <button id="blueprint-save" type="submit">Create blueprint</button>
+      <button id="blueprint-cancel" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="definition-editor" class="editor-panel" aria-labelledby="definition-editor-title">
+  <div class="editor-heading">
+    <h2 id="definition-editor-title">Add VM from blueprint</h2>
+    <button id="definition-close" type="button" aria-label="Close VM editor">Close</button>
+  </div>
+  <p id="definition-feedback" role="status" aria-live="polite"></p>
+  <p class="muted">Saving creates or updates a definition only. Apply it separately
+    using Apply saved VM on its row in Virtual machines.</p>
+  <form id="definition-form" class="editor-form">
+    <label>Name <input id="definition-name" required pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxlength="63"></label>
+    <label>Blueprint <select id="definition-blueprint" required></select></label>
+    <label>Segment <input id="definition-segment" required pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxlength="63"></label>
+    <label>vCPUs <input id="definition-vcpus" type="number" min="1" required></label>
+    <label>Memory (GiB) <input id="definition-memory" type="number" min="1" required></label>
+    <label>Disk (GiB) <input id="definition-disk" type="number" min="1" required></label>
+    <label>Guest ports (comma-separated) <input id="definition-ports" value="22" required></label>
+    <label>Desired run state <select id="definition-run"><option value="false">Stopped</option><option value="true">Running</option></select></label>
+    <label>RDP local port (optional) <input id="definition-rdp-port" type="number" min="1024" max="65535"></label>
+    <label>RDP user <input id="definition-rdp-user"></label>
+    <div class="wide">
+      <button id="definition-save" type="submit">Create VM definition</button>
+      <button id="definition-cancel" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="vm-password-dialog">
   <form id="vm-password-form" method="dialog">
     <h2 id="vm-password-title">Set RDP password</h2>
@@ -70,6 +177,7 @@
     <button type="button" id="vm-password-cancel">Cancel</button>
   </form>
 </dialog>
+<div id="configuration-feedback" role="status" aria-live="polite"></div>
 <script src="/ui/app.js"></script>
 </body>
 </html>

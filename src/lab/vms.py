@@ -162,6 +162,7 @@ def apply_vms(cluster: Cluster, vms: tuple[VMDef, ...]) -> None:
     if not vms:
         typer.echo("No VMs defined in lab.yaml.")
         return
+    cluster.wait_for_kubevirt_api()
     manifests = [namespace_manifest(segment) for segment in sorted({vm.segment for vm in vms})]
     for vm in vms:
         blueprint = load_blueprint(vm.blueprint)
@@ -175,6 +176,47 @@ def apply_vms(cluster: Cluster, vms: tuple[VMDef, ...]) -> None:
         "Applied. First-time image imports run in the cluster for a few minutes; "
         "watch with `lab vm list`."
     )
+
+
+def apply_vm(cluster: Cluster, vm: VMDef) -> None:
+    """Apply one definition without taking over unrelated namespaces or VMs."""
+    namespace_result = cluster.rsh(
+        f"{KUBECTL} get namespace {vm.segment} --ignore-not-found -o json",
+        f"inspect namespace for {vm.name}",
+    )
+    if namespace_result.stdout.strip():
+        namespace = json.loads(namespace_result.stdout)
+        if namespace.get("metadata", {}).get("labels", {}).get(MANAGED_LABEL) != MANAGED_VALUE:
+            raise ProvisionError(f"namespace {vm.segment} is not managed by this project")
+    result = cluster.rsh(f"{KUBECTL} get vm -A -o json", f"inspect existing VM {vm.name}")
+    blueprint = load_blueprint(vm.blueprint)
+    desired = vm_manifest(vm, blueprint, "")
+    for existing in json.loads(result.stdout)["items"]:
+        metadata = existing["metadata"]
+        if metadata["name"] != vm.name:
+            continue
+        if (
+            metadata["namespace"] != vm.segment
+            or metadata.get("labels", {}).get(MANAGED_LABEL) != MANAGED_VALUE
+        ):
+            raise ProvisionError(f"VM {vm.name} already exists outside its managed namespace")
+        if metadata.get("labels", {}).get("lab.local/blueprint") != vm.blueprint:
+            raise ProvisionError("changing the blueprint of an existing VM is not supported")
+        current_dv = existing["spec"].get("dataVolumeTemplates", [])
+        desired_dv = desired["spec"]["dataVolumeTemplates"]
+        if (
+            len(current_dv) != 1
+            or (current_dv[0].get("spec", {}).get("source") != desired_dv[0]["spec"]["source"])
+            or (
+                current_dv[0].get("spec", {}).get("storage", {}).get("resources")
+                != desired_dv[0]["spec"]["storage"]["resources"]
+            )
+        ):
+            raise ProvisionError(
+                "changing an existing VM image or disk size is not supported by this apply; "
+                "its disk has not been changed"
+            )
+    apply_vms(cluster, (vm,))
 
 
 def _get_managed_json(cluster: Cluster, kind: str) -> list[dict[str, Any]]:

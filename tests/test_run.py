@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from tempfile import TemporaryFile
 
 import pytest
 
@@ -33,6 +34,21 @@ def test_failure_is_logged_and_raises_with_stderr_detail(log_file: Path) -> None
         run(["ls", "/definitely-not-here-xyz"], description="list missing path")
     (entry,) = read_entries(log_file)
     assert entry["outcome"] == "exit 2"
+
+
+def test_file_captured_stderr_is_reported_without_pipes(log_file: Path) -> None:
+    with TemporaryFile(mode="w+") as diagnostics:
+        with pytest.raises(CommandError, match="exit 255.*bind: Address already in use") as error:
+            run(
+                ["sh", "-c", "echo 'bind: Address already in use' >&2; exit 255"],
+                description="open test tunnel",
+                capture=False,
+                stderr_file=diagnostics,
+            )
+        assert error.value.completed is not None
+        assert error.value.completed.stderr == "bind: Address already in use\n"
+    (entry,) = read_entries(log_file)
+    assert entry["outcome"] == "exit 255"
 
 
 def test_check_false_logs_but_does_not_raise(log_file: Path) -> None:

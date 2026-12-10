@@ -12,6 +12,7 @@ import subprocess
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import TextIO
 
 from lab.config import logs_dir
 
@@ -47,6 +48,7 @@ def run(
     description: str,
     check: bool = True,
     capture: bool = True,
+    stderr_file: TextIO | None = None,
     input_text: str | None = None,
     redact: Sequence[str] = (),
     timeout: float | None = None,
@@ -54,7 +56,8 @@ def run(
     """Run one external command, always audit-logging it (NFR-6.1).
 
     With capture=False the command inherits the terminal (interactive SSH,
-    consoles); output is then not available on the result.
+    consoles). Pass stderr_file with capture=False to collect diagnostics
+    without a pipe that a background child could keep open.
     """
     logged_command = ["***" if arg in redact else arg for arg in args]
     start = time.monotonic()
@@ -63,6 +66,7 @@ def run(
             list(args),
             text=True,
             capture_output=capture,
+            stderr=stderr_file,
             input=input_text,
             timeout=timeout,
         )
@@ -79,11 +83,14 @@ def run(
             time.monotonic() - start,
         )
         raise CommandError(f"timed out after {timeout}s: {logged_command[0]}") from None
+    if stderr_file is not None:
+        stderr_file.seek(0)
+        completed.stderr = stderr_file.read()
     _log_entry(
         description, logged_command, f"exit {completed.returncode}", time.monotonic() - start
     )
     if check and completed.returncode != 0:
-        stderr_tail = (completed.stderr or "").strip().splitlines()[-1:] if capture else []
+        stderr_tail = (completed.stderr or "").strip().splitlines()[-1:]
         detail = f": {stderr_tail[0]}" if stderr_tail else ""
         raise CommandError(
             f"{description} failed (exit {completed.returncode}){detail}", completed=completed

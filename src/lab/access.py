@@ -11,6 +11,8 @@ import hashlib
 import json
 import shlex
 import sys
+import time
+from tempfile import TemporaryFile
 
 import typer
 
@@ -167,6 +169,41 @@ def _rdp_vmi_addresses(cluster: Cluster) -> dict[tuple[str, str], str]:
     return addresses
 
 
+def _wait_for_rdp(ssh: list[str], name: str) -> None:
+    deadline = time.monotonic() + 30
+    last_error = "guest SSH or RDP listener unavailable"
+    typer.echo(f"{name}: waiting up to 30s for guest SSH and RDP...")
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProvisionError(
+                f"{name}: desktop not ready after 30s; retry shortly. Last error: {last_error}"
+            )
+        result = run(
+            [
+                *ssh[:-1],
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "-o",
+                "ConnectionAttempts=1",
+                ssh[-1],
+                "timeout 2 bash -c '</dev/tcp/127.0.0.1/3389'",
+            ],
+            description=f"probe guest SSH and RDP listener for {name}",
+            check=False,
+            timeout=remaining,
+        )
+        if result.returncode == 0:
+            return
+        diagnostics = (result.stderr or result.stdout or "").strip().splitlines()
+        last_error = diagnostics[-1] if diagnostics else f"probe exited {result.returncode}"
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(2, remaining))
+
+
 def open_rdp_tunnel(cluster: Cluster, vm: VMDef, guest_ip: str) -> None:
     if vm.rdp is None:
         raise ProvisionError(f"{vm.name} is not configured for RDP in lab.yaml")
@@ -175,6 +212,9 @@ def open_rdp_tunnel(cluster: Cluster, vm: VMDef, guest_ip: str) -> None:
     identity = f"{vm.segment}/{vm.name}/{guest_ip}/{vm.rdp.local_port}"
     digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
     control = secrets_dir() / f"rdp-{digest}"
+    if control.is_symlink():
+        raise ProvisionError(f"refusing symlinked RDP control socket: {control}")
+    _wait_for_rdp(ssh, vm.name)
     if control.exists() or control.is_symlink():
         if control.is_symlink():
             raise ProvisionError(f"refusing symlinked RDP control socket: {control}")
@@ -184,30 +224,32 @@ def open_rdp_tunnel(cluster: Cluster, vm: VMDef, guest_ip: str) -> None:
         )
         typer.echo(f"{vm.name}: tunnel already running at 127.0.0.1:{vm.rdp.local_port}")
         return
-    run(
-        [
-            *ssh[:-1],
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ServerAliveInterval=30",
-            "-o",
-            "ServerAliveCountMax=3",
-            "-f",
-            "-N",
-            "-M",
-            "-S",
-            str(control),
-            "-L",
-            f"127.0.0.1:{vm.rdp.local_port}:127.0.0.1:3389",
-            ssh[-1],
-        ],
-        description=f"open RDP tunnel for {vm.name}",
-        capture=False,
-        timeout=30,
-    )
+    with TemporaryFile(mode="w+") as diagnostics:
+        run(
+            [
+                *ssh[:-1],
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "ServerAliveInterval=30",
+                "-o",
+                "ServerAliveCountMax=3",
+                "-f",
+                "-N",
+                "-M",
+                "-S",
+                str(control),
+                "-L",
+                f"127.0.0.1:{vm.rdp.local_port}:127.0.0.1:3389",
+                ssh[-1],
+            ],
+            description=f"open RDP tunnel for {vm.name}",
+            capture=False,
+            stderr_file=diagnostics,
+            timeout=30,
+        )
     typer.echo(f"{vm.name}: 127.0.0.1:{vm.rdp.local_port} (desktop user: {vm.rdp.user})")
 
 

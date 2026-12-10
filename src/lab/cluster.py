@@ -7,6 +7,7 @@ one CNI config may exist in /etc/cni/net.d, and Cilium's IPAM pool must match
 the K3s cluster CIDR.
 """
 
+import json
 import re
 import subprocess
 import time
@@ -174,6 +175,36 @@ class Cluster:
             ),
             timeout_s=900,
         )
+        self.wait_for_kubevirt_api()
+
+    def kubevirt_api_ready(self) -> bool:
+        if not self._check(
+            f"{KUBECTL} -n kubevirt rollout status deployment/virt-api --timeout=5s",
+            "probe KubeVirt API deployment",
+        ):
+            return False
+        result = self.rsh(
+            f"{KUBECTL} -n kubevirt get endpointslices"
+            " -l kubernetes.io/service-name=virt-api -o json",
+            "probe KubeVirt webhook endpoints",
+            check=False,
+        )
+        if result.returncode != 0:
+            return False
+        return any(
+            endpoint.get("addresses")
+            and endpoint.get("conditions", {}).get("ready") is True
+            and endpoint.get("conditions", {}).get("terminating") is not True
+            for item in json.loads(result.stdout).get("items", [])
+            for endpoint in item.get("endpoints", [])
+        )
+
+    def wait_for_kubevirt_api(self) -> None:
+        self.wait_until(
+            "KubeVirt API deployment and webhook endpoints ready",
+            self.kubevirt_api_ready,
+            timeout_s=300,
+        )
 
     def install_cdi(self) -> None:
         base = versions.CDI_MANIFEST_BASE
@@ -247,10 +278,12 @@ def cluster_health(cluster: Cluster) -> list[dict[str, object]]:
             f"{KUBECTL} get cdi cdi -o jsonpath='{{.status.phase}}' | grep -q Deployed",
         ),
     ]
-    return [
+    health = [
         {"name": label, "ok": cluster._check(command, f"status: {label}")}
         for label, command in checks
     ]
+    health.append({"name": "KubeVirt API/webhook", "ok": cluster.kubevirt_api_ready()})
+    return health
 
 
 # Pods not Running/Completed with full ready counts, as "namespace/name" lines.

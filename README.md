@@ -69,7 +69,8 @@ uv run lab status            # check the outer VM and cluster
 ```
 
 Check that `lab status` reports `OK` for the outer VM, K3s, the node,
-Cilium, KubeVirt and CDI. If it reports a failure, follow its `NEXT:` message
+Cilium, KubeVirt (including its API/webhook endpoints) and CDI. If it reports a
+failure, follow its `NEXT:` message
 before proceeding. This check does not verify every service inside every
 guest.
 
@@ -90,6 +91,14 @@ uv run lab vm list
 existing managed outer VM. `lab vm apply` reconciles every VM definition in
 `lab.yaml`; review `run:` values before applying because it resets desired VM
 run state.
+
+If VM apply reports `virtualmachines-mutator.kubevirt.io` with `no endpoints
+available for service "virt-api"`, KubeVirt's API pods are not ready, even if
+its phase still says `Deployed`. Provisioning and VM apply now wait for the
+API deployment and ready webhook endpoints; `lab status` checks them too.
+For a transient restart, rerun `uv run lab vm apply`. If the wait times out,
+use the Kubernetes pod check below to investigate KubeVirt pods before retrying.
+Do not disable the webhook.
 
 ### Restart after laptop or outer-VM reboot
 
@@ -188,6 +197,10 @@ uv run labd
 
 If it reports a bind or config error, verify [labd.yaml](labd.yaml) and
 override it with `LABD_CONFIG=/absolute/path/to/labd.yaml`.
+An `address already in use` error on port 8766 usually means `labd` is already
+running. Check with `ss -ltnp '( sport = :8766 )'`; reuse that process, or stop
+it with `Ctrl+C` in its original terminal before restarting. Do not start a
+second control plane on the same port.
 
 3. In a second terminal, start the UI:
 
@@ -246,6 +259,18 @@ desktop-capable. It can start, stop, and restart managed VMs, copy an SSH
 command, and open an RDP tunnel for an RDP-configured running desktop. RDP
 and SSH actions require the VM to be running and reachable.
 Start/Stop controls are disabled when the VM is already running/stopped.
+VM inventory, lab health, and account details refresh independently. A failed
+refresh leaves previously loaded data visible and marks the affected section
+as stale, with the error and an automatic retry notice. Stale data is not a
+current health result. Dashboard refresh cycles do not overlap. Inventory and
+health proxy requests allow up to 30 seconds for the control plane to respond;
+timeouts return a readable error rather than an empty response.
+Each VM's **Actions** menu offers **Update and patch packages**. This runs
+the existing guest update workflow (Ubuntu apt or Rocky dnf) asynchronously.
+The guest must be running and reachable, and cloud-init must complete first.
+Package updates can restart services; the workflow does not reboot the guest.
+Progress and failures appear in dashboard feedback; detailed command output
+is written to the `labd` terminal. Do not restart `labd` during an update.
 After opening RDP, the dashboard shows and allows copying the FreeRDP command:
 
 ```sh
@@ -265,6 +290,95 @@ The switchboard Settings menu shows username `lab`. It can reset the
 switchboard password under the **Settings** menu so it does not
 consume space on the main dashboard. The reset requires at least 12 characters
 and signs the browser out so the new password can be used immediately.
+
+### Blueprint and VM configuration editors
+
+Use the left-hand navigation to open **Virtual machines**, **Microsegmentation**,
+**Blueprints**, **Hosting VM resources**, or **Health Checks**.
+One section is displayed at a time. Switching sections preserves loaded data and
+unsaved form edits. Section URLs can be bookmarked, and browser Back/Forward
+returns to previously selected sections. On small screens the navigation wraps
+above the content.
+
+The **Health Checks** menu badge refreshes automatically, even while another
+section is open: green **Passing**, red **Failing**, gray **Unknown** (or initially
+**Checking**), or amber **Stale** when a refresh fails after loading data.
+Passing requires a running hosting VM with an IP, working SSH, and nonempty,
+successful cluster checks. Open the section for a Check / Status table with
+aligned, color-coded results and hosting VM details above it.
+
+- **Blueprints:** the table lists existing blueprints. Use a row's **Edit**
+  button to inspect or change its image URL, SHA-256, OS identifier, SSH user,
+  and cloud-init template. **+ Add blueprint** opens a blank creation form,
+  separate from existing rows. Image URLs must use HTTPS. Templates must render to a valid
+  cloud-config mapping; supported fields are `{hostname}`, `{user}`, and
+  `{ssh_public_key}`. Escape literal braces as `{{` and `}}`.
+- **Virtual machines:** one table combines saved VM definitions and live
+  KubeVirt inventory. It shows live status separately from desired state and
+  includes saved VMs not yet deployed. Use a row's **Edit** button to change
+  its saved blueprint, segment, CPUs, memory, disk, ports, desired run state,
+  and optional RDP settings.
+  **+ Add VM from blueprint** opens a blank creation form and requires choosing
+  a blueprint explicitly. Create a blueprint first if none exist. Only deployed
+  VMs have live controls such as **Start** and **Stop**, and only VMs with a saved
+  definition have **Edit** and **Apply saved VM**.
+- Creation and editing use popup dialogs over the current section, clearly
+  identifying the item being edited. **Cancel**, **Close**, or **Escape** closes the form
+  without saving. **Create VM definition** or **Save changes** in the VM editor
+  changes only `lab.yaml`, preserving unrelated settings and YAML comments; it does not deploy
+  the VM. The table row's **Apply saved VM** requires typing `apply <name>` and
+  reconciles only that VM, not the whole fleet. It resets the selected VM's
+  desired run state. CPU, memory, and network changes may require restarting
+  the guest afterward.
+  While a save request is in progress, closing is disabled until it completes;
+  a failed save keeps the dialog and its draft open with the error shown inside.
+
+Existing VM names cannot be renamed here. Applying a changed segment, blueprint,
+image, or disk size to an existing VM is refused rather than silently replacing
+or resizing its disk. New definitions can use any of the configured sizes and
+blueprints. Changing a blueprint does not rebuild existing guest disks or rerun
+cloud-init. The recorded SHA-256 is validated as metadata but CDI import still
+does not verify it.
+
+Edits use revision checks to avoid overwriting changes saved by another editor.
+If a conflict occurs, use **Reload blueprints** or **Reload VM definitions** in
+the relevant section and reapply your edit.
+Blueprint cloud-init runs with guest root privileges: only trusted operators
+should have switchboard access. Both the UI proxy and control plane authenticate
+editing requests; cross-origin UI proxy requests are refused.
+
+### Hosting VM memory and disk resizing
+
+**Hosting VM resources** shows the actual libvirt resources, not just desired
+values. Back up the hosting VM and its guest disks before resizing.
+
+1. Request host shutdown and type `shutdown <host-name>`. This stops the cluster
+   and interrupts its guests. Refresh status until the host is **shut off**;
+   the UI never force-powers it off.
+2. Set memory and disk sizes in GiB, then select **Resize stopped host** and type
+   `resize <host-name>`. Memory changes are persistent for the next boot.
+   The disk can only grow. The resize verifies libvirt's resulting sizes and
+   then saves them in `lab.yaml`.
+3. Use **Start host** and type `start <host-name>`. Wait for SSH and cluster
+   recovery. RDP tunnels must be reopened after the restart.
+4. If the disk grew, select **Expand host root filesystem** and type
+   `expand-filesystem <host-name>`. This grows the partition, LVM physical
+   volume, logical volume, and ext4 root filesystem.
+5. Run `uv run lab up` / `uv run lab status` to check recovery.
+
+Resizing requires libvirt permissions on the machine running `labd`. It supports
+the managed host's single qcow2 `vda` disk in the default storage pool, refuses
+snapshots/backing chains and saved states, reserves 2 GiB of physical host memory,
+and requires free storage equal to disk growth plus 20 GiB. Root expansion is
+restricted to the expected Ubuntu single-PV/single-LV `ubuntu-vg/ubuntu-lv`
+ext4 layout on `/dev/vda3`; unsupported layouts fail before modification.
+
+Resizing is staged, not transactional. If a command fails, earlier changes may
+already have succeeded. Refresh the actual host resources and retry before
+starting it; a grown disk is never shrunk as a rollback. Root expansion is
+retryable if only some stages succeeded. Existing guest disks are not resized.
+Do not run simultaneous external libvirt operations or restart `labd` while a
+resize is in progress.
 
 Desktop session selection is per VM. Open a running RDP VM's **Actions** menu
 and choose **Set desktop**. Available choices are:
@@ -571,6 +685,13 @@ Use the printed port and user for other desktops. `--all` reports stopped or
 unreachable desktops without starting them and returns a nonzero status if any
 cannot be opened. Each desktop needs a unique `rdp.local_port`. Tunnels bind
 only to the laptop's loopback interface and must be reopened after a restart.
+
+Opening a tunnel waits up to 30 seconds for authenticated guest SSH and the
+guest's loopback RDP listener. A VM can be `Running` before these services are
+ready. If startup takes longer, retry shortly; this does not start a stopped
+VM or restart guest services. The switchboard reports readiness timeouts and
+SSH failures as readable errors rather than unhandled HTTP 500 tracebacks.
+Restart existing `labd` and `lab-ui` processes after updating this code.
 
 ## Status
 

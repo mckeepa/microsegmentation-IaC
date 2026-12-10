@@ -10,6 +10,8 @@ dependencies = [
     "uvicorn>=0.34",
     "python-multipart>=0.0.20",
     "httpx2>=2.16",
+    "ruamel-yaml>=0.18",
+    "pydantic>=2",
 ]
 
 [project.scripts]

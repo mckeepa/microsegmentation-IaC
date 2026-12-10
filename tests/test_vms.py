@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from lab import access
+from lab import access, vms
 from lab.access import guest_ssh_command
 from lab.config import OuterVM, Size, VMDef
 from lab.host import ProvisionError
@@ -145,6 +145,27 @@ def test_halted_when_run_false() -> None:
     )
     manifest = vm_manifest(stopped, load_blueprint("rocky-server"), "#cloud-config")
     assert manifest["spec"]["runStrategy"] == "Halted"
+
+
+def test_apply_waits_for_webhook_before_writing(monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = Mock()
+    cluster.wait_for_kubevirt_api.side_effect = ProvisionError("webhook readiness timed out")
+    keypair = Mock()
+    monkeypatch.setattr(vms, "ensure_keypair", keypair)
+    with pytest.raises(ProvisionError, match="webhook readiness timed out"):
+        vms.apply_vms(cluster, (WEB,))
+    keypair.assert_not_called()
+    cluster.rsh.assert_not_called()
+
+
+def test_apply_proceeds_after_webhook_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = Mock()
+    monkeypatch.setattr(vms, "ensure_keypair", Mock(return_value=("key", "ssh-ed25519 AAAA")))
+    vms.apply_vms(cluster, (WEB,))
+    calls = [call[0] for call in cluster.mock_calls]
+    assert calls.index("wait_for_kubevirt_api") < calls.index("rsh")
+    manifests = list(yaml.safe_load_all(cluster.rsh.call_args.kwargs["input_text"]))
+    assert [item["kind"] for item in manifests] == ["Namespace", "Secret", "VirtualMachine"]
 
 
 def test_guest_ssh_jumps_via_outer_vm(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> None:

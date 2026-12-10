@@ -49,6 +49,22 @@ app = FastAPI(title="Microsegmentation Lab Switchboard UI")
 app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
 
 
+def ui_authenticated(request: Request) -> bool:
+    session = request.cookies.get("lab_session")
+    if session and compare_digest(session, get_password()):
+        return True
+    authorization = request.headers.get("authorization", "")
+    if authorization.startswith("Basic "):
+        try:
+            username, password = (
+                base64.b64decode(authorization[6:], validate=True).decode().split(":", 1)
+            )
+            return username == API_USERNAME and compare_digest(password, get_password())
+        except (ValueError, UnicodeDecodeError):
+            return False
+    return False
+
+
 @app.get("/api/account")
 def account() -> dict[str, str]:
     return {"username": API_USERNAME}
@@ -74,6 +90,11 @@ async def proxy_control_plane(
     request: FastAPIRequest,
 ) -> FastAPIResponse:
     """Proxy UI API calls to the separate labd control-plane process."""
+    if not ui_authenticated(request):
+        raise HTTPException(401, "Invalid credentials")
+    origin = request.headers.get("origin")
+    if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "Cross-origin requests are not allowed")
     target = f"{UI_CONFIG.labd_url.rstrip('/')}/api/{path}"
     headers = dict(request.headers)
     headers.pop("host", None)
@@ -88,8 +109,17 @@ async def proxy_control_plane(
     verify: bool | str = (
         UI_CONFIG.labd_ca_cert if UI_CONFIG.labd_ca_cert else UI_CONFIG.labd_verify_tls
     )
+    timeout = 5.0
+    if request.method == "POST" and (
+        path.startswith("host/") or path.startswith("definitions/vms/") and path.endswith("/apply")
+    ):
+        timeout = 360.0
+    elif request.method == "POST" and path.startswith("vms/") and path.endswith("/rdp"):
+        timeout = 60.0
+    elif request.method == "GET" and path in {"vms", "health"}:
+        timeout = 30.0
     try:
-        async with httpx2.AsyncClient(verify=verify) as client:
+        async with httpx2.AsyncClient(verify=verify, timeout=timeout) as client:
             upstream = await client.request(
                 request.method,
                 target,
@@ -97,12 +127,14 @@ async def proxy_control_plane(
                 headers=headers,
                 params=request.query_params,
             )
+    except httpx2.TimeoutException as error:
+        raise HTTPException(
+            504, f"Control plane timed out while requesting /api/{path}; retry shortly."
+        ) from error
     except httpx2.RequestError as error:
-        return FastAPIResponse(
-            content=str(error).encode(),
-            status_code=502,
-            media_type="text/plain",
-        )
+        raise HTTPException(
+            502, f"Cannot reach the control plane for /api/{path}: {error}"
+        ) from error
     response_headers = {
         key: value
         for key, value in upstream.headers.items()
@@ -147,17 +179,7 @@ def login(password: str = Form()) -> Response:
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> Response:
-    session = request.cookies.get("lab_session")
-    cookie_ok = bool(session and compare_digest(session, get_password()))
-    basic_ok = False
-    authorization = request.headers.get("authorization", "")
-    if authorization.startswith("Basic "):
-        try:
-            username, password = base64.b64decode(authorization[6:]).decode().split(":", 1)
-            basic_ok = username == API_USERNAME and compare_digest(password, get_password())
-        except (ValueError, UnicodeDecodeError):
-            basic_ok = False
-    if not cookie_ok and not basic_ok:
+    if not ui_authenticated(request):
         return RedirectResponse("/login", status_code=303)
     return HTMLResponse((UI_DIR / "index.html").read_text())
 
